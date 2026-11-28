@@ -13,7 +13,7 @@ endif
 
 PLATFORM ?= switch1
 TARGET   := toronja-transfer
-VERSION  := 1.0.1
+VERSION  := 1.1.0
 OUT      := out/$(PLATFORM)
 
 ifeq ($(PLATFORM),switch2)
@@ -28,15 +28,22 @@ DEFINES  := -D__SWITCH__
 LIBDIRS  := $(PORTLIBS) $(LIBNX)
 endif
 
-# The launcher's canvas and font (src/citra_switch/ui_canvas.h) draw the screen.
+# The launcher's canvas and font (src/citra_switch/ui_canvas.h, FreeType) draw the screen.
+# Without FreeType, CANVAS can name nx2-flow's menu/source instead (the same canvas with a
+# baked font): make PLATFORM=switch2 CANVAS=<nx2-flow>/menu/source
+CANVAS   ?= ../../src/citra_switch
 INCLUDES := $(foreach dir,$(LIBDIRS),-I$(dir)/include -I$(dir)/include/freetype2) \
-            -I../../src
+            -I$(CANVAS)
 LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
 
 CXXFLAGS := -g -O2 -Wall -ffunction-sections $(ARCH) $(DEFINES) $(INCLUDES) \
             -std=gnu++20 -fno-rtti -fno-exceptions
 LDFLAGS  := -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(OUT)/$(TARGET).map
+ifeq ($(CANVAS),../../src/citra_switch)
 LIBS     := -lfreetype -lharfbuzz -lfreetype -lpng -lbz2 -lz -lnx
+else
+LIBS     := -lz -lnx
+endif
 
 TOOLS    := $(DEVKITPRO)/tools/bin
 
@@ -46,7 +53,7 @@ all: $(OUT)/$(TARGET).nro
 $(OUT):
 	mkdir -p $@
 
-$(OUT)/main.o: source/main.cpp ../../src/citra_switch/ui_canvas.h | $(OUT)
+$(OUT)/main.o: source/main.cpp $(CANVAS)/ui_canvas.h | $(OUT)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(OUT)/$(TARGET).elf: $(OUT)/main.o
