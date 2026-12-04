@@ -103,7 +103,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: toronja-switch2-nro
-          path: build/switch/src/citra_switch/toronja.nro
+          path: |
+            build/switch/src/citra_switch/toronja.nro
+            build/switch/src/citra_switch/toronja-game-entry.nro
           if-no-files-found: error
 
       # The updater looks for a release asset named exactly toronja-switch2.nro (a Switch 1

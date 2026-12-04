@@ -89,10 +89,13 @@ constexpr std::array<InputButton, NumMappableControls> kDefaultMapping{{
     InputButton::L,     InputButton::R,      InputButton::Start, InputButton::Select,
     InputButton::ZL,    InputButton::ZR,
     InputButton::L3, // TogglePointer
-    InputButton::R3, // CycleLayout
+    // R3 opens the in-game menu, as in the 3ds-nx ports; cycling layouts is left for the player
+    // to bind (the menu has the layout too).
+    InputButton::None, // CycleLayout
     InputButton::ZR, // TouchTap
     // The player can set this one since I don't know what to map it to.
     InputButton::None, // SwapScreens
+    InputButton::R3,   // OpenMenu
 }};
 
 // Seeds the mappings with their defaults at static-init time, before the config is loaded.
@@ -339,6 +342,8 @@ const char* ControlName(MappableControl control) {
         return "Touch Tap (pointer mode)";
     case MappableControl::SwapScreens:
         return "Swap Screens";
+    case MappableControl::OpenMenu:
+        return "Open In-Game Menu";
     case MappableControl::Count:
         break;
     }
@@ -423,6 +428,8 @@ const char* ControlConfigKey(MappableControl control) {
         return "map_touch_tap";
     case MappableControl::SwapScreens:
         return "map_swap_screens";
+    case MappableControl::OpenMenu:
+        return "map_open_menu";
     case MappableControl::Count:
         break;
     }

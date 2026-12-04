@@ -434,6 +434,17 @@ void EmuThread(std::string path) {
 
 } // namespace
 
+bool ReadRomInfo(const std::string& path, u64& program_id, std::string& title) {
+    auto loader = Loader::GetLoader(path);
+    if (!loader) {
+        return false;
+    }
+    program_id = 0;
+    loader->ReadProgramId(program_id);
+    loader->ReadTitle(title);
+    return program_id != 0;
+}
+
 bool BootRom(const std::string& rom_arg) {
     const std::string path = ResolveRomPath(rom_arg);
     if (path.empty()) {

@@ -11,6 +11,7 @@
 
 #include "common/common_types.h"
 #include "common/math_util.h"
+#include "video_core/overlay_geometry.h"
 #include "video_core/renderer_base.h"
 #ifdef HAVE_LIBRETRO
 #include "citra_libretro/libretro_vk.h"
@@ -136,6 +137,7 @@ private:
     OverlayDraw PrepareQuickMenu(const Layout::FramebufferLayout& layout, Frame* frame);
 
     bool UploadOverlayVertices(Frame* frame, const std::vector<float>& verts, OverlayDraw& overlay);
+    OverlayDraw UploadOverlayMesh(Frame* frame, VideoCore::OverlayMesh mesh);
 
     void RecordOverlay(OverlayDraw overlay);
 
@@ -198,18 +200,7 @@ private:
     vk::UniqueDescriptorSetLayout overlay_descriptor_layout{};
     vk::UniqueDescriptorPool overlay_descriptor_pool{};
     vk::DescriptorSet overlay_descriptor_set{};
-    float overlay_game_fps = 0.0f;
-    std::chrono::steady_clock::time_point overlay_last_update{};
-    // Keeps the shader-compile notice on screen for a short tail after the last build so
-    // one can actually read it.
-    std::chrono::steady_clock::time_point shader_notice_until{};
-    // The run of builds being shown: the finished count when it began, and whether it
-    // grew into a backlog, which is shown with its progress whatever the setting says.
-    bool shader_notice_active = false;
-    bool shader_notice_backlog = false;
-    u32 shader_notice_base = 0;
-    u32 shader_notice_done = 0;
-    u32 shader_notice_total = 0;
+    VideoCore::OverlayGeometry overlay_geometry{system};
 
     bool drawing_screenshot = false; // DrawScreens is filling a screenshot, not the display.
     bool isSecondaryWindow = false;

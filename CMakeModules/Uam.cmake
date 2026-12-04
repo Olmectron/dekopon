@@ -2,7 +2,13 @@
 # Copyright(c) 2026: PalindromicBreadLoaf(palindromicbreadloaf@tuta.com)
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-set(UAM_ROOT "${CMAKE_SOURCE_DIR}/../uam" CACHE PATH "Root of the uam checkout")
+# docker/switch1/build.sh clones uam (devkitPro/uam v1.1.0) into externals/uam.
+if (EXISTS "${CMAKE_SOURCE_DIR}/externals/uam/source/compiler_iface.cpp")
+    set(_uam_default "${CMAKE_SOURCE_DIR}/externals/uam")
+else()
+    set(_uam_default "${CMAKE_SOURCE_DIR}/../uam")
+endif()
+set(UAM_ROOT "${_uam_default}" CACHE PATH "Root of the uam checkout")
 
 if(NOT EXISTS "${UAM_ROOT}/source/compiler_iface.cpp")
     message(FATAL_ERROR

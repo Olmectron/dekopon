@@ -153,8 +153,14 @@ CMAKE_DEPENDENT_OPTION(ENABLE_SOFTWARE_RENDERER "Enables the software renderer" 
 CMAKE_DEPENDENT_OPTION(ENABLE_OPENGL "Enables the OpenGL renderer" ${DEFAULT_ENABLE_OPENGL} "NOT APPLE" OFF)
 # NetBSD doesn't support Vulkan yet, remove this check when it does.
 CMAKE_DEPENDENT_OPTION(ENABLE_VULKAN "Enables the Vulkan renderer" ON "NOT (BSD MATCHES \"NetBSD\")" OFF)
-# Deko3D is only available on Switch
-option(ENABLE_DEKO3D "Enables the Deko3D renderer" OFF)
+# Deko3D is only available on Switch 1 (Maxwell): the hybrid build's default renderer there, with
+# Vulkan (NXVK) and software kept in the same NRO as fallbacks. Switch 2's GPU has no deko3d.
+if (DEKOPON AND NOT NINTENDO_SWITCH2)
+    set(DEFAULT_ENABLE_DEKO3D ON)
+else()
+    set(DEFAULT_ENABLE_DEKO3D OFF)
+endif()
+option(ENABLE_DEKO3D "Enables the Deko3D renderer" ${DEFAULT_ENABLE_DEKO3D})
 
 option(ENABLE_DISCORD_RPC "Enables Discord Rich Presence" OFF)
 
@@ -229,18 +235,14 @@ if (DEKOPON)
 
     set(ENABLE_SOFTWARE_RENDERER ON CACHE BOOL "Kept for accuracy checks" FORCE)
 
-    if (ENABLE_DEKO3D)
-        set(ENABLE_VULKAN OFF CACHE BOOL "Superseded by Deko3D" FORCE)
-        set(ENABLE_OPENGL OFF CACHE BOOL "Superseded by Deko3D" FORCE)
-    else()
-        # Vulkan backend: OunceVK on Switch 2, NXVK on Switch 1.
-        set(ENABLE_VULKAN ON CACHE BOOL "Vulkan (OunceVK on Switch 2, NXVK on Switch 1)" FORCE)
-        if (ENABLE_VULKAN)
-            set(ENABLE_OPENGL OFF CACHE BOOL "GLES backend conflicts with the Vulkan driver" FORCE)
-        else()
-            set(ENABLE_OPENGL ON CACHE BOOL "CURRENTLY BROKEN PLEASE DONT USE" FORCE)
-        endif()
+    if (NINTENDO_SWITCH2)
+        set(ENABLE_DEKO3D OFF CACHE BOOL "No deko3d on Switch 2's GPU" FORCE)
     endif()
+    # Vulkan backend: OunceVK on Switch 2, NXVK on Switch 1. On Switch 1 it sits next to deko3d:
+    # each renderer is chosen at run time and only the chosen one opens the GPU.
+    set(ENABLE_VULKAN ON CACHE BOOL "Vulkan (OunceVK on Switch 2, NXVK on Switch 1)" FORCE)
+    # The GLES backend (Mesa's libEGL) conflicts with the Vulkan driver's Mesa at link time.
+    set(ENABLE_OPENGL OFF CACHE BOOL "GLES backend conflicts with the Vulkan driver" FORCE)
 
     # Source-level platform define for #ifdef __SWITCH__
     add_definitions(-D__SWITCH__)

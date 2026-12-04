@@ -8,6 +8,7 @@
 #
 # Needs the NXVK driver archives under externals/nxvk/switch/build/cross (see
 # .github/workflows/switch1.yml for how CI gets them, or the NXVK repository's README).
+# deko3d is the default renderer of this build; Vulkan (NXVK) and software stay in the same NRO.
 set -euo pipefail
 
 : "${DEVKITPRO:=/opt/devkitpro}"
@@ -28,6 +29,21 @@ for patch in docker/switch2/patches/dynarmic-*.patch; do
   fi
 done
 
+# deko3d (the default renderer here) compiles its shaders with uam, built into the NRO from source:
+# devkitPro/uam v1.1.0, the version devkitPro ships as a tool. Its build makes its parsers with
+# bison and flex.
+UAM_COMMIT=5a5afc2bae8b55409ab36ba45be63fcb73f68993
+if [ ! -f externals/uam/source/compiler_iface.cpp ]; then
+  echo ">>> Fetching uam ..."
+  rm -rf externals/uam
+  git clone -q https://github.com/devkitPro/uam.git externals/uam
+  git -C externals/uam checkout -q "$UAM_COMMIT"
+fi
+if ! command -v bison >/dev/null 2>&1 || ! command -v flex >/dev/null 2>&1; then
+  echo ">>> Installing bison and flex ..."
+  apt-get update -qq && apt-get install -y -qq --no-install-recommends bison flex >/dev/null
+fi
+
 CACHE_ARGS=()
 if command -v ccache >/dev/null 2>&1; then
   export CCACHE_DIR="${CCACHE_DIR:-/src/.ccache}"
@@ -47,8 +63,8 @@ cmake -S . -B "$BUILD_DIR" \
   ${CACHE_ARGS[@]+"${CACHE_ARGS[@]}"} \
   "$@"
 
-echo ">>> Building citra_switch_nro ..."
-cmake --build "$BUILD_DIR" --target citra_switch_nro -j"$(nproc)"
+echo ">>> Building citra_switch_nro and the game entry template ..."
+cmake --build "$BUILD_DIR" --target citra_switch_nro toronja_game_entry_nro -j"$(nproc)"
 
 if command -v ccache >/dev/null 2>&1; then
   echo ">>> ccache statistics ..."

@@ -125,6 +125,14 @@ void SaveConfig();
 
 void ApplyPerGameConfig(std::uint64_t program_id);
 
+/// A ROM's title ID and title, without starting it (emulation.cpp). False when it can't be read.
+bool ReadRomInfo(const std::string& path, std::uint64_t& program_id, std::string& title);
+
+/// Whether the launch screen shows before this game (launch_screen.cpp), kept in
+/// config/launch/<title id>.txt.
+bool GetLaunchScreenShown(std::uint64_t program_id);
+void SetLaunchScreenShown(std::uint64_t program_id, bool shown);
+
 void SavePerGameConfig();
 
 void ClearPerGameConfig();

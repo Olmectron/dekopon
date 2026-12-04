@@ -57,8 +57,8 @@ cmake -S . -B "$BUILD_DIR" \
   ${CACHE_ARGS[@]+"${CACHE_ARGS[@]}"} \
   "$@"
 
-echo ">>> Building citra_switch_nro ..."
-cmake --build "$BUILD_DIR" --target citra_switch_nro -j"$(nproc)"
+echo ">>> Building citra_switch_nro and the game entry template ..."
+cmake --build "$BUILD_DIR" --target citra_switch_nro toronja_game_entry_nro -j"$(nproc)"
 
 if command -v ccache >/dev/null 2>&1; then
   echo ">>> ccache statistics ..."

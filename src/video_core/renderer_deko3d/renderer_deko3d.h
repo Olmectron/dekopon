@@ -7,6 +7,7 @@
 #include <array>
 #include <memory>
 #include "common/math_util.h"
+#include "video_core/overlay_geometry.h"
 #include "video_core/renderer_base.h"
 #include "video_core/renderer_deko3d/dk_common.h"
 #include "video_core/renderer_deko3d/dk_rasterizer.h"
@@ -37,6 +38,8 @@ struct ScreenTexture {
     u32 width = 0;
     u32 height = 0;
     bool valid = false;
+    /// The decoded RGBA8 pixels this frame uploaded (CPU-visible staging), for screenshots.
+    const u8* cpu_pixels = nullptr;
 };
 
 /**
@@ -72,6 +75,8 @@ private:
         u32 staging_offset = 0;
         DkMemBlock vertex_memblock = nullptr;
         u32 vertex_offset = 0;
+        /// The overlays' triangles (frame rate, notices, quick menu).
+        DkMemBlock overlay_vertex_memblock = nullptr;
 
         DkMemBlock descriptor_memblock = nullptr;
         DkGpuAddr image_descriptor_set = 0;
@@ -107,8 +112,15 @@ private:
                       const Pica::FramebufferConfig& framebuffer, PAddr framebuffer_addr,
                       const Pica::ColorFill& color_fill);
 
+    /// Fills a pending screenshot request from the frame's decoded screens, on the CPU.
+    void RenderScreenshot(const FrameContext& frame);
+
     /// Acquires a swapchain image, draws the screens, submits and presents.
     void Present(FrameContext& frame);
+    /// Uploads the overlay font's atlas, once.
+    void CreateOverlayAtlas();
+    /// Records the overlays over the screens (the same ones the Vulkan renderer draws).
+    void DrawOverlays(FrameContext& frame);
     /// Records a single textured quad for one screen at its window rectangle.
     void DrawScreenQuad(FrameContext& frame, u32 image_slot, const Common::Rectangle<u32>& rect);
 
@@ -132,7 +144,17 @@ private:
     DkMemBlock code_memblock = nullptr;
     DkShader present_vsh{};
     DkShader present_fsh{};
+    DkShader overlay_vsh{};
+    DkShader overlay_fsh{};
     bool shaders_ok = false;
+
+    VideoCore::OverlayGeometry overlay_geometry{system};
+    DkMemBlock overlay_atlas_memblock = nullptr;
+    DkImage overlay_atlas{};
+    DkImageDescriptor overlay_atlas_descriptor{};
+    bool overlay_atlas_ok = false;
+    /// The overlay shader's colour, rewritten with push constants before each batch.
+    DkMemBlock overlay_ubo_memblock = nullptr;
 
     std::array<FrameContext, NumFramesInFlight> frames{};
     u32 frame_index = 0;

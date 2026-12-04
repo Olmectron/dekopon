@@ -54,6 +54,7 @@ enum class MappableControl : std::uint8_t {
     CycleLayout,
     TouchTap,
     SwapScreens,
+    OpenMenu,
     Count,
 };
 

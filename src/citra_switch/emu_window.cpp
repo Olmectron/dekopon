@@ -307,7 +307,10 @@ EmuWindow_Switch* GetEmuWindow() {
 namespace SwitchFrontend {
 
 bool DisplayFollowsDockState() {
-    return Settings::GetWorkingGraphicsAPI() == Settings::GraphicsAPI::Vulkan;
+    // deko3d sizes its swapchain to the dock state too (1080p docked), so its layouts must be
+    // computed for the same size.
+    const auto api = Settings::GetWorkingGraphicsAPI();
+    return api == Settings::GraphicsAPI::Vulkan || api == Settings::GraphicsAPI::Deko3D;
 }
 
 bool CreateWindow(void* native_window) {

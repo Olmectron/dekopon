@@ -5632,4 +5632,8 @@ void ShutdownMenu() {
     ShutdownMenuFont();
 }
 
+Ui::Font* GetMenuFont() {
+    return InitMenuFont() ? &g_font : nullptr;
+}
+
 } // namespace SwitchFrontend

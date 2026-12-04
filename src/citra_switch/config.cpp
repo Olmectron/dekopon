@@ -244,6 +244,14 @@ private:
             Common::StripSpaces(config->Get("Switch", "last_seen_version", ""));
         s_last_game = Common::StripSpaces(config->Get("Switch", "last_game", ""));
 
+#ifdef ENABLE_DEKO3D
+        // The hybrid build starts on deko3d once, whatever renderer an older config saved
+        // (Vulkan was the only GPU choice before); after that the player's choice stands.
+        if (config->GetInteger("Switch", "hybrid_renderer_default", 0) < 1) {
+            Settings::values.graphics_api = Settings::GraphicsAPI::Deko3D;
+        }
+#endif
+
         // Each control stores the index of the physical Switch button it drives.
         for (int i = 0; i < SwitchFrontend::NumMappableControls; ++i) {
             const auto control = static_cast<SwitchFrontend::MappableControl>(i);
@@ -253,6 +261,17 @@ private:
             const int clamped = std::clamp(raw, 0, SwitchFrontend::NumBindingChoices - 1);
             SwitchFrontend::SetMapping(control,
                                        static_cast<SwitchFrontend::InputButton>(clamped));
+        }
+        // Configs from before Open Menu existed had R3 on Cycle Screen Layout: R3 is the
+        // menu's now (as in the 3ds-nx ports), so the layout gives it up.
+        if (config->GetInteger("Controls",
+                               SwitchFrontend::ControlConfigKey(
+                                   SwitchFrontend::MappableControl::OpenMenu),
+                               -1) == -1 &&
+            SwitchFrontend::GetMapping(SwitchFrontend::MappableControl::CycleLayout) ==
+                SwitchFrontend::InputButton::R3) {
+            SwitchFrontend::SetMapping(SwitchFrontend::MappableControl::CycleLayout,
+                                       SwitchFrontend::InputButton::None);
         }
         SwitchFrontend::ApplyButtonMappings();
 
@@ -304,6 +323,10 @@ private:
             out += "dismissed_update = " + s_dismissed_update_tag + '\n';
             out += "# Build that last reached the launcher.\n";
             out += "last_seen_version = " + s_last_seen_version + '\n';
+#ifdef ENABLE_DEKO3D
+            out += "# 1: the hybrid build has made deko3d the renderer once\n";
+            out += "hybrid_renderer_default = 1\n";
+#endif
             out += "# Game started last. The library opens with it selected.\n";
             out += "last_game = " + s_last_game + '\n';
             out += "launch_count = " + std::to_string(launch_count) + '\n';
@@ -612,6 +635,29 @@ void SaveConfig() {
         s_config->Save();
     }
     SavePerGameConfig();
+}
+
+namespace {
+std::string LaunchScreenFilePath(std::uint64_t program_id) {
+    return fmt::format("{}launch/{:016X}.txt",
+                       FileUtil::GetUserPath(FileUtil::UserPath::ConfigDir), program_id);
+}
+} // namespace
+
+bool GetLaunchScreenShown(std::uint64_t program_id) {
+    std::string text;
+    FileUtil::ReadFileToString(true, LaunchScreenFilePath(program_id), text);
+    return text.find("show = 0") == std::string::npos;
+}
+
+void SetLaunchScreenShown(std::uint64_t program_id, bool shown) {
+    const std::string path = LaunchScreenFilePath(program_id);
+    FileUtil::CreateFullPath(path);
+    FileUtil::WriteStringToFile(
+        true, path,
+        fmt::format("# The screen before this game (hold B while it starts to see it when "
+                    "it's off).\n# 1: shown at start\nshow = {}\n",
+                    shown ? 1 : 0));
 }
 
 void ApplyPerGameConfig(std::uint64_t program_id) {

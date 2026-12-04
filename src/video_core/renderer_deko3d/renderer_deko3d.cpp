@@ -2,14 +2,18 @@
 // Copyright(c) 2026: PalindromicBreadLoaf(palindromicbreadloaf@tuta.com)
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <vector>
 #include "common/color.h"
+#include "common/file_util.h"
 #include "common/logging/log.h"
 #include "core/core.h"
 #include "core/frontend/emu_window.h"
+#include "core/frontend/framebuffer_layout.h"
+#include "core/loader/loader.h"
 #include "core/memory.h"
 #include "video_core/pica/pica_core.h"
 #include "video_core/pica/regs_external.h"
@@ -17,6 +21,7 @@
 #include "video_core/renderer_deko3d/dk_display_switch.h"
 #include "video_core/renderer_deko3d/dk_shader_compiler.h"
 #include "video_core/renderer_deko3d/renderer_deko3d.h"
+#include "video_core/renderer_vulkan/overlay_font.h"
 
 namespace Deko3D {
 
@@ -27,8 +32,13 @@ constexpr u32 StagingMemorySize = 2 * 1024 * 1024;
 constexpr u32 VertexMemorySize = 64 * 1024;
 constexpr u32 StagingAlignment = 256;
 
-// One image descriptor per screen plus a single shared sampler in slot 0.
-constexpr u32 NumImageDescriptors = RendererDeko3D::NumScreens;
+// One image descriptor per screen and one for the overlay font, plus a single shared sampler
+// in slot 0.
+constexpr u32 OverlayAtlasSlot = RendererDeko3D::NumScreens;
+constexpr u32 NumImageDescriptors = RendererDeko3D::NumScreens + 1;
+// Room for the overlays' vertices in one frame: the quick menu is the most, a few thousand.
+constexpr u32 OverlayVertexMemorySize = 512 * 1024;
+constexpr u32 OverlayUboSize = DK_UNIFORM_BUF_ALIGNMENT;
 constexpr u32 NumSamplers = 1;
 constexpr u32 SamplerSlot = 0;
 
@@ -152,6 +162,10 @@ void RendererDeko3D::InitDeko3D(void* window_handle) {
         dkMemBlockMakerDefaults(&memblock_maker, device, VertexMemorySize);
         memblock_maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
         frame.vertex_memblock = dkMemBlockCreate(&memblock_maker);
+
+        dkMemBlockMakerDefaults(&memblock_maker, device, OverlayVertexMemorySize);
+        memblock_maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+        frame.overlay_vertex_memblock = dkMemBlockCreate(&memblock_maker);
     }
 
     shaders_ok = LoadShaders();
@@ -159,6 +173,7 @@ void RendererDeko3D::InitDeko3D(void* window_handle) {
         LOG_ERROR(Render, "deko3d: present shaders unavailable. Things will be broken.");
     }
     SetupSampler();
+    CreateOverlayAtlas();
 
     runtime = std::make_unique<TextureRuntime>(device, queue);
     rasterizer = std::make_unique<RasterizerDeko3D>(system.Memory(), pica,
@@ -170,6 +185,13 @@ void RendererDeko3D::InitDeko3D(void* window_handle) {
     initialized = true;
     LOG_INFO(Render, "deko3d device initialized ({}x{}, {} framebuffers, shaders={})", fb_width,
              fb_height, NumFramebuffers, shaders_ok);
+
+    // Shaders built on an earlier run of this game come back from the SD card instead of being
+    // built again (dk_shader_compiler.h).
+    u64 program_id = 0;
+    system.GetAppLoader().ReadProgramId(program_id);
+    ShaderCompiler::SetDiskCache(fmt::format(
+        "{}deko3d/{:016X}/", FileUtil::GetUserPath(FileUtil::UserPath::ShaderDir), program_id));
 
     UamSelfTest();
 }
@@ -240,9 +262,11 @@ bool RendererDeko3D::LoadShaders() {
         DkShader& shader;
         const char* path;
     };
-    const std::array<ShaderSpec, 2> specs{{
+    const std::array<ShaderSpec, 4> specs{{
         {present_vsh, "romfs:/shaders/present_vsh.dksh"},
         {present_fsh, "romfs:/shaders/present_fsh.dksh"},
+        {overlay_vsh, "romfs:/shaders/overlay_vsh.dksh"},
+        {overlay_fsh, "romfs:/shaders/overlay_fsh.dksh"},
     }};
 
     struct LoadedBlob {
@@ -320,6 +344,153 @@ void RendererDeko3D::SetupSampler() {
     dkCmdBufClear(cmdbuf);
 }
 
+void RendererDeko3D::CreateOverlayAtlas() {
+    namespace Font = Vulkan::OverlayFont;
+    DkImageLayoutMaker layout_maker;
+    dkImageLayoutMakerDefaults(&layout_maker, device);
+    layout_maker.format = DkImageFormat_R8_Unorm;
+    layout_maker.dimensions[0] = Font::kAtlasWidth;
+    layout_maker.dimensions[1] = Font::kAtlasHeight;
+    DkImageLayout layout;
+    dkImageLayoutInitialize(&layout, &layout_maker);
+    const u32 image_size = AlignUp(static_cast<u32>(dkImageLayoutGetSize(&layout)),
+                                   DK_MEMBLOCK_ALIGNMENT);
+
+    DkMemBlockMaker memblock_maker;
+    dkMemBlockMakerDefaults(&memblock_maker, device, image_size);
+    memblock_maker.flags = DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image;
+    overlay_atlas_memblock = dkMemBlockCreate(&memblock_maker);
+
+    constexpr u32 atlas_bytes = Font::kAtlasWidth * Font::kAtlasHeight;
+    dkMemBlockMakerDefaults(&memblock_maker, device, AlignUp(atlas_bytes, DK_MEMBLOCK_ALIGNMENT));
+    memblock_maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+    DkMemBlock staging = dkMemBlockCreate(&memblock_maker);
+
+    dkMemBlockMakerDefaults(&memblock_maker, device, DK_MEMBLOCK_ALIGNMENT);
+    memblock_maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+    overlay_ubo_memblock = dkMemBlockCreate(&memblock_maker);
+
+    if (overlay_atlas_memblock == nullptr || staging == nullptr || overlay_ubo_memblock == nullptr) {
+        LOG_ERROR(Render, "deko3d: no memory for the overlay font: no overlays");
+        if (staging != nullptr) {
+            dkMemBlockDestroy(staging);
+        }
+        return;
+    }
+    dkImageInitialize(&overlay_atlas, &layout, overlay_atlas_memblock, 0);
+    std::memcpy(dkMemBlockGetCpuAddr(staging), Font::kAtlas, atlas_bytes);
+
+    DkCmdBuf cmdbuf = frames[0].cmdbuf;
+    dkCmdBufClear(cmdbuf);
+    dkCmdBufAddMemory(cmdbuf, frames[0].cmdbuf_memblock, 0, CmdBufMemorySize);
+    DkImageView view;
+    dkImageViewDefaults(&view, &overlay_atlas);
+    const DkImageRect rect = {0, 0, 0, Font::kAtlasWidth, Font::kAtlasHeight, 1};
+    const DkCopyBuf src = {dkMemBlockGetGpuAddr(staging), 0, 0};
+    dkCmdBufCopyBufferToImage(cmdbuf, &src, &view, &rect, 0);
+    dkQueueSubmitCommands(queue, dkCmdBufFinishList(cmdbuf));
+    dkQueueWaitIdle(queue);
+    dkCmdBufClear(cmdbuf);
+    dkMemBlockDestroy(staging);
+
+    dkImageDescriptorInitialize(&overlay_atlas_descriptor, &view, false, false);
+    overlay_atlas_ok = true;
+}
+
+void RendererDeko3D::DrawOverlays(FrameContext& frame) {
+    if (!shaders_ok || !overlay_atlas_ok) {
+        return;
+    }
+    const auto& layout = render_window.GetFramebufferLayout();
+    std::array<VideoCore::OverlayMesh, 4> meshes{
+        overlay_geometry.BuildFps(layout, GetResolutionScaleFactor()), overlay_geometry.BuildShaderNotice(layout),
+        overlay_geometry.BuildToast(layout), overlay_geometry.BuildQuickMenu(layout)};
+
+    u8* const vertex_base = static_cast<u8*>(dkMemBlockGetCpuAddr(frame.overlay_vertex_memblock));
+    const DkGpuAddr vertex_gpu = dkMemBlockGetGpuAddr(frame.overlay_vertex_memblock);
+    const DkGpuAddr ubo = dkMemBlockGetGpuAddr(overlay_ubo_memblock);
+    u32 offset = 0;
+    bool bound = false;
+    for (VideoCore::OverlayMesh& mesh : meshes) {
+        if (mesh.Empty()) {
+            continue;
+        }
+        const u32 size = static_cast<u32>(mesh.verts.size() * sizeof(float));
+        if (offset + size > OverlayVertexMemorySize) {
+            break;
+        }
+        // The overlays are built in Vulkan's clip space (y = -1 at the top); the screens here
+        // put y = +1 at the top (DrawScreenQuad), so y turns over.
+        auto* out = reinterpret_cast<float*>(vertex_base + offset);
+        for (std::size_t i = 0; i < mesh.verts.size(); i += VideoCore::OverlayMesh::FloatsPerVertex) {
+            out[i + 0] = mesh.verts[i + 0];
+            out[i + 1] = -mesh.verts[i + 1];
+            out[i + 2] = mesh.verts[i + 2];
+            out[i + 3] = mesh.verts[i + 3];
+        }
+        if (!bound) {
+            dkCmdBufPushData(frame.cmdbuf,
+                             frame.image_descriptor_set +
+                                 OverlayAtlasSlot * sizeof(DkImageDescriptor),
+                             &overlay_atlas_descriptor, sizeof(DkImageDescriptor));
+            dkCmdBufBarrier(frame.cmdbuf, DkBarrier_None, DkInvalidateFlags_Descriptors);
+            dkCmdBufBindImageDescriptorSet(frame.cmdbuf, frame.image_descriptor_set,
+                                           NumImageDescriptors);
+            dkCmdBufBindSamplerDescriptorSet(frame.cmdbuf, frame.sampler_descriptor_set,
+                                             NumSamplers);
+
+            DkRasterizerState rasterizer_state;
+            dkRasterizerStateDefaults(&rasterizer_state);
+            rasterizer_state.cullMode = DkFace_None;
+            dkCmdBufBindRasterizerState(frame.cmdbuf, &rasterizer_state);
+            DkColorState color_state;
+            dkColorStateDefaults(&color_state);
+            dkColorStateSetBlendEnable(&color_state, 0, true);
+            dkCmdBufBindColorState(frame.cmdbuf, &color_state);
+            DkColorWriteState color_write_state;
+            dkColorWriteStateDefaults(&color_write_state);
+            dkCmdBufBindColorWriteState(frame.cmdbuf, &color_write_state);
+            // The same factors for colour and alpha: deko3d 0.5.0 sends the colour's destination
+            // factor as the alpha's anyway (found in 3ds-nx's dkgl).
+            DkBlendState blend_state;
+            dkBlendStateDefaults(&blend_state);
+            dkBlendStateSetOps(&blend_state, DkBlendOp_Add, DkBlendOp_Add);
+            dkBlendStateSetFactors(&blend_state, DkBlendFactor_SrcAlpha, DkBlendFactor_InvSrcAlpha,
+                                   DkBlendFactor_SrcAlpha, DkBlendFactor_InvSrcAlpha);
+            dkCmdBufBindBlendStates(frame.cmdbuf, 0, &blend_state, 1);
+            DkDepthStencilState depth_state;
+            dkDepthStencilStateDefaults(&depth_state);
+            depth_state.depthTestEnable = false;
+            depth_state.depthWriteEnable = false;
+            dkCmdBufBindDepthStencilState(frame.cmdbuf, &depth_state);
+
+            const DkShader* shaders[2] = {&overlay_vsh, &overlay_fsh};
+            dkCmdBufBindShaders(frame.cmdbuf, DkStageFlag_GraphicsMask, shaders, 2);
+            const DkResHandle texture_handle = dkMakeTextureHandle(OverlayAtlasSlot, SamplerSlot);
+            dkCmdBufBindTextures(frame.cmdbuf, DkStage_Fragment, 0, &texture_handle, 1);
+            dkCmdBufBindUniformBuffer(frame.cmdbuf, DkStage_Fragment, 0, ubo, OverlayUboSize);
+            static const DkVtxAttribState attribs[2] = {
+                {0, 0, 0, DkVtxAttribSize_2x32, DkVtxAttribType_Float, 0},
+                {0, 0, 2 * sizeof(float), DkVtxAttribSize_2x32, DkVtxAttribType_Float, 0},
+            };
+            static const DkVtxBufferState buffer_state = {
+                VideoCore::OverlayMesh::FloatsPerVertex * sizeof(float), 0};
+            dkCmdBufBindVtxAttribState(frame.cmdbuf, attribs, 2);
+            dkCmdBufBindVtxBufferState(frame.cmdbuf, &buffer_state, 1);
+            bound = true;
+        }
+        // Each mesh its own buffer range, so the batches' first vertices are its own: no vertex
+        // offset in the draw (deko3d 0.5.0 leaves a wrong base vertex behind after one).
+        dkCmdBufBindVtxBuffer(frame.cmdbuf, 0, vertex_gpu + offset, size);
+        for (const auto& batch : mesh.batches) {
+            dkCmdBufPushConstants(frame.cmdbuf, ubo, OverlayUboSize, 0, sizeof(batch.color),
+                                  batch.color.data());
+            dkCmdBufDraw(frame.cmdbuf, DkPrimitive_Triangles, batch.count, 1, batch.first, 0);
+        }
+        offset += AlignUp(size, 256u);
+    }
+}
+
 void RendererDeko3D::ConfigureScreenTexture(ScreenTexture& screen, u32 width, u32 height) {
     if (screen.valid && screen.width == width && screen.height == height) {
         return;
@@ -387,6 +558,7 @@ void RendererDeko3D::UploadScreen(FrameContext& frame, ScreenTexture& screen,
         dkMemBlockGetGpuAddr(frame.staging_memblock) + frame.staging_offset;
     frame.staging_offset += upload_size;
 
+    screen.cpu_pixels = staging;
     if (color_fill.is_enabled) {
         const Common::Vec3<u8> fill = color_fill.AsVector();
         staging[0] = fill.r();
@@ -529,6 +701,8 @@ void RendererDeko3D::Present(FrameContext& frame) {
         }
     }
 
+    DrawOverlays(frame);
+
     dkQueueSubmitCommands(queue, dkCmdBufFinishList(frame.cmdbuf));
     // Signal so the next reuse of this context waits precisely on this frame's GPU work.
     dkQueueSignalFence(queue, &frame.fence, false);
@@ -562,8 +736,48 @@ void RendererDeko3D::SwapBuffers() {
     frame.vertex_offset = 0;
 
     PrepareScreens(frame);
+    RenderScreenshot(frame);
     Present(frame);
     EndFrame();
+}
+
+void RendererDeko3D::RenderScreenshot(const FrameContext& frame) {
+    if (!settings.screenshot_requested.exchange(false)) {
+        return;
+    }
+    const Layout::FramebufferLayout layout{settings.screenshot_framebuffer_layout};
+    auto* out = static_cast<u8*>(settings.screenshot_bits);
+    if (out == nullptr) {
+        settings.screenshot_complete_callback(false);
+        return;
+    }
+    std::memset(out, 0, static_cast<std::size_t>(layout.width) * layout.height * 4);
+    // The same mapping as DrawScreenQuad: a 3DS framebuffer is stored sideways, its rows are
+    // the screen's columns from the bottom up.
+    const auto blit = [&](const ScreenTexture& screen, const Common::Rectangle<u32>& rect) {
+        if (!screen.valid || screen.cpu_pixels == nullptr || rect.GetWidth() == 0 ||
+            rect.GetHeight() == 0) {
+            return;
+        }
+        const u32 w = rect.GetWidth(), h = rect.GetHeight();
+        for (u32 y = 0; y < h && rect.top + y < layout.height; ++y) {
+            const u32 tx = std::min(screen.width - 1, (h - 1 - y) * screen.width / h);
+            u8* row = out + (static_cast<std::size_t>(rect.top + y) * layout.width) * 4;
+            for (u32 x = 0; x < w && rect.left + x < layout.width; ++x) {
+                const u32 ty = std::min(screen.height - 1, x * screen.height / w);
+                std::memcpy(row + (rect.left + x) * 4,
+                            screen.cpu_pixels + (static_cast<std::size_t>(ty) * screen.width + tx) * 4,
+                            4);
+            }
+        }
+    };
+    if (layout.top_screen_enabled) {
+        blit(frame.screens[0], layout.top_screen);
+    }
+    if (layout.bottom_screen_enabled) {
+        blit(frame.screens[1], layout.bottom_screen);
+    }
+    settings.screenshot_complete_callback(true);
 }
 
 void RendererDeko3D::TryPresent(int, bool) {

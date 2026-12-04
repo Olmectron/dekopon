@@ -56,6 +56,16 @@ public:
     /// Submits and waits for any pending GPU work.
     void Finish();
 
+    /// Ticks for the cache's garbage collector. Every draw and transfer here waits for the GPU
+    /// before it returns, so a surface the cache lets go of is never still in use: anything
+    /// sentenced at tick 0 is free at tick 1.
+    u64 GetResourceTick() const {
+        return 0;
+    }
+    u64 GetResourceFreeTick() const {
+        return 1;
+    }
+
     /// Returns true if the provided pixel format cannot be uploaded byte-for-byte.
     bool NeedsConversion(const Surface& surface) const;
 

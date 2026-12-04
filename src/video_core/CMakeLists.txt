@@ -257,6 +257,20 @@ if (ENABLE_DEKO3D)
     target_link_libraries(video_core PRIVATE uam)
 endif()
 
+# The overlays' geometry (frame rate, notices, quick menu), shared by the GPU renderers.
+if (ENABLE_VULKAN OR ENABLE_DEKO3D)
+    target_sources(video_core PRIVATE
+        overlay_geometry.cpp
+        overlay_geometry.h
+    )
+    if (NOT ENABLE_VULKAN)
+        target_sources(video_core PRIVATE
+            renderer_vulkan/overlay_font.cpp
+            renderer_vulkan/overlay_font.h
+        )
+    endif()
+endif()
+
 if(ENABLE_SDL2)
     target_link_libraries(video_core PRIVATE SDL2::SDL2)
 endif()

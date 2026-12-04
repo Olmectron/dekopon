@@ -30,4 +30,10 @@ void SetMenuNotice(const std::string& text, bool error = true);
 // Frees the font and shared-font resources cached across RunMenu calls.
 void ShutdownMenu();
 
+namespace Ui {
+class Font;
+}
+/// The launcher's font (the console's shared fonts), loaded on first use; null without one.
+Ui::Font* GetMenuFont();
+
 } // namespace SwitchFrontend

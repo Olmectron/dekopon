@@ -45,6 +45,8 @@ add_executable(citra_switch
     horizon_sys_stubs.cpp
     input.cpp
     input.h
+    launch_screen.cpp
+    launch_screen.h
     menu.cpp
     menu.h
     menu_data.cpp
@@ -153,7 +155,8 @@ nx_generate_nacp(OUTPUT toronja.nacp
 )
 
 # Compile deko3d shaders with uam and pack them into the romfs.
-# Do note that the Deko3D backend was never finished and currently isn't planned to be.
+# The deko3d backend is the hybrid build's default on Switch 1, with Vulkan and software kept as
+# fallbacks in the same NRO (see docs/hybrid.md for what it does and doesn't do yet).
 if (ENABLE_DEKO3D)
     find_program(UAM_EXE NAMES uam
         PATHS "$ENV{DEVKITPRO}/tools/bin" "${DEVKITPRO}/tools/bin" "/opt/devkitpro/tools/bin"
@@ -182,6 +185,8 @@ if (ENABLE_DEKO3D)
     dk_add_shader(present_fsh frag)
     dk_add_shader(ubershader_vsh vert)
     dk_add_shader(ubershader_fsh frag)
+    dk_add_shader(overlay_vsh vert)
+    dk_add_shader(overlay_fsh frag)
 
     add_custom_target(dekopon_shaders DEPENDS ${DK_DKSH_FILES})
     dkp_add_asset_target(dekopon_romfs "${DK_ROMFS_DIR}")
@@ -201,3 +206,19 @@ else()
         ICON "${CMAKE_CURRENT_SOURCE_DIR}/icon.jpg"
     )
 endif()
+
+# A game's own entry (game_entry/game_entry.c): toronja-game-entry.nro, the template
+# tools/hybrid/make_game_entry.py turns into one NRO per game.
+add_executable(toronja_game_entry game_entry/game_entry.c)
+set_target_properties(toronja_game_entry PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+target_compile_options(toronja_game_entry PRIVATE -w)
+nx_generate_nacp(OUTPUT toronja_game_entry.nacp
+    NAME "Toronja game"
+    AUTHOR "Toronja"
+    VERSION "${DEKOPON_VERSION}"
+)
+nx_create_nro(toronja_game_entry
+    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/toronja-game-entry.nro"
+    NACP "${CMAKE_CURRENT_BINARY_DIR}/toronja_game_entry.nacp"
+    ICON "${CMAKE_CURRENT_SOURCE_DIR}/icon.jpg"
+)

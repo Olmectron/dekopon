@@ -20,6 +20,7 @@
 #include "video_core/shader_precompile.h"
 #include "citra_switch/game_share.h"
 #include "citra_switch/input.h"
+#include "citra_switch/launch_screen.h"
 #include "citra_switch/menu.h"
 #include "citra_switch/overlay_menu.h"
 #include "citra_switch/usb_storage.h"
@@ -538,7 +539,14 @@ void RunGame(PadState& pad, const std::string& rom) {
 
             // The +/- chord toggles the in-game quick menu.
             constexpr u64 chord = HidNpadButton_Plus | HidNpadButton_Minus;
-            const bool chord_edge = (held & chord) == chord && (prev_held & chord) != chord;
+            // So does the button bound to Open Menu (R3 by default, as in the 3ds-nx ports:
+            // the 3DS has no stick buttons, so no game misses it).
+            const bool menu_button_edge =
+                (input_pressed &
+                 SwitchFrontend::ButtonMask(
+                     SwitchFrontend::GetMapping(SwitchFrontend::MappableControl::OpenMenu))) != 0;
+            const bool chord_edge =
+                ((held & chord) == chord && (prev_held & chord) != chord) || menu_button_edge;
             if (chord_edge) {
                 SwitchFrontend::ToggleQuickMenu();
             }
@@ -600,7 +608,7 @@ void RunGame(PadState& pad, const std::string& rom) {
                 using SwitchFrontend::ButtonMask;
                 using SwitchFrontend::GetMapping;
                 using SwitchFrontend::MappableControl;
-                // The button bound to Cycle Screen Layout (R3 by default) steps the layout.
+                // The button bound to Cycle Screen Layout (unbound by default) steps the layout.
                 if ((input_pressed & ButtonMask(GetMapping(MappableControl::CycleLayout))) != 0) {
                     SwitchFrontend::CycleScreenLayout();
                 }
@@ -689,6 +697,10 @@ int main(int argc, char* argv[]) {
     SWITCH2_BOOT_MARK("04 input ready - entering menu loop");
 
     std::string pending_rom = (argc > 1 && argv[1] != nullptr) ? argv[1] : std::string{};
+    // A ROM given as the argument (a game's own entry: tools/hybrid/make_game_entry.py, or a
+    // forwarder) opens like a 3ds-nx port: the launch screen, the game, and back to where it
+    // was started from when the game ends, without the library in between.
+    const bool direct_launch = !pending_rom.empty();
 
     while (appletMainLoop()) {
         std::string rom;
@@ -705,8 +717,15 @@ int main(int argc, char* argv[]) {
         }
 
         if (!rom.empty()) {
+            if (direct_launch &&
+                SwitchFrontend::RunLaunchScreen(pad, rom) == SwitchFrontend::LaunchChoice::Quit) {
+                break;
+            }
             SwitchFrontend::RecordLastGame(rom);
             RunGame(pad, rom);
+            if (direct_launch) {
+                break;
+            }
         }
     }
 
