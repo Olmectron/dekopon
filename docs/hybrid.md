@@ -154,8 +154,22 @@ Las dos compilan completas en CI (workflows `toronja-switch1` y `toronja-switch2
   ahora lo instala (como bison y flex) si falta.
 - `tools/hybrid/make_game_entry.py` se probó sobre el `toronja-game-entry.nro` que sale de CI:
   escribe la ruta del juego y de Toronja y el título en los assets.
-- **No probado en consola**: ni el arranque con deko3d, ni la pantalla de inicio, ni la entrada
-  por juego, ni la velocidad frente a Vulkan. Es lo siguiente que hay que medir.
+- Pruebas en un Switch 1:
+  - Vulkan corre a ~100 % de velocidad. El primer arranque compiló shaders durante 154 s, porque
+    la caché estaba vacía.
+  - deko3d dibujaba azul y negro a 10-40 fps.
+  - Software terminaba en la pantalla de error del sistema.
+- deko3d ya no es el de upstream: es el de 3ds-nx, en `externals/deko3d` (0.5.0 con sus
+  parches), y se compila sin LTO. Se le aplicó el esquema de memoria de dkgl:
+  - convenciones de GL para profundidad y origen;
+  - anillos que escribe la CPU sin caché en la GPU;
+  - barreras antes de copias y lecturas;
+  - escala 1x;
+  - sin desplazamiento de vértice en los draws indexados.
+  Además deja en el log una traza de los primeros draws y el píxel central de la pantalla. Falta
+  confirmarlo en consola.
+- Abrir `toronja.nro` directo congeló una consola sin dibujar nada. Ahora el log se escribe al
+  instante desde el arranque hasta que corre un juego, para ver dónde se queda.
 
 ## CPU híbrido: código recompilado donde existe, JIT donde falta
 
