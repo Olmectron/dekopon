@@ -118,6 +118,11 @@ void RendererDeko3D::InitDeko3D(void* window_handle) {
 
     DkDeviceMaker device_maker;
     dkDeviceMakerDefaults(&device_maker);
+    // deko3d's own errors (bad arguments, a queue in error state after a GPU fault) to the log.
+    device_maker.cbDebug = [](void*, const char* context, DkResult result, const char* message) {
+        LOG_ERROR(Render, "deko3d: {} ({}): {}", context ? context : "?", static_cast<int>(result),
+                  message ? message : "");
+    };
     device = dkDeviceCreate(&device_maker);
 
     // Size the swapchain to the current dock state so both 720p and 1080p are native.

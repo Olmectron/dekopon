@@ -249,8 +249,13 @@ if (ENABLE_DEKO3D)
     set_source_files_properties(renderer_deko3d/dk_display_switch.cpp PROPERTIES
         SKIP_PRECOMPILE_HEADERS ON)
 
-    find_library(DEKO3D_LIBRARY NAMES deko3d PATHS "${DEVKITPRO}/libnx/lib" REQUIRED)
-    target_link_libraries(video_core PRIVATE ${DEKO3D_LIBRARY})
+    # deko3d 0.5.0 from source with the blend and memory fixes 3ds-nx uses (externals/deko3d), in place
+    # of devkitPro's libdeko3d.a.
+    if (NOT TARGET deko3d)
+        add_subdirectory(${PROJECT_SOURCE_DIR}/externals/deko3d ${CMAKE_BINARY_DIR}/externals/deko3d
+                         EXCLUDE_FROM_ALL)
+    endif()
+    target_link_libraries(video_core PRIVATE deko3d)
 
     # Runtime GLSL->DKSH shader compiler.
     include(Uam)

@@ -942,17 +942,24 @@ void RasterizerDeko3D::Draw(bool accelerate, bool is_indexed) {
     dkCmdBufBindTextures(cb, DkStage_Fragment, 0, handles.data(), handles.size());
 
     if (accelerate) {
+        // The arrays were copied from vertex vs_input_index_min on. An indexed draw reads them with the
+        // guest's own indices, so each array's address moves back by that many vertices instead of
+        // passing a vertex offset: deko3d 0.5.0's indexed draw leaves the base vertex wrong for the
+        // non-indexed draws after one with an offset. The last binding (fixed attributes) is per
+        // instance and stays put.
+        const u32 index_min = is_indexed ? vertex_info.vs_input_index_min : 0;
         std::array<DkBufExtents, MaxVertexBindings> extents{};
         for (u32 i = 0; i < accel_binding_count; ++i) {
-            extents[i] = {accel_buffer_addrs[i], accel_buffer_sizes[i]};
+            const bool per_vertex = i + 1 < accel_binding_count;
+            const u32 shift = per_vertex ? index_min * accel_buffers[i].stride : 0;
+            extents[i] = {accel_buffer_addrs[i] - shift, accel_buffer_sizes[i] + shift};
         }
         dkCmdBufBindVtxAttribState(cb, accel_attribs.data(), accel_attribs.size());
         dkCmdBufBindVtxBufferState(cb, accel_buffers.data(), accel_binding_count);
         dkCmdBufBindVtxBuffers(cb, 0, extents.data(), accel_binding_count);
         if (is_indexed) {
             dkCmdBufBindIdxBuffer(cb, accel_index_format, accel_index_addr);
-            dkCmdBufDrawIndexed(cb, accel_topology, regs.pipeline.num_vertices, 1, 0,
-                                -static_cast<s32>(vertex_info.vs_input_index_min), 0);
+            dkCmdBufDrawIndexed(cb, accel_topology, regs.pipeline.num_vertices, 1, 0, 0, 0);
         } else {
             dkCmdBufDraw(cb, accel_topology, regs.pipeline.num_vertices, 1, 0, 0);
         }
