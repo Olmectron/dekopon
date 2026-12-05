@@ -1101,6 +1101,8 @@ private:
     // Cover shelf.
     float shelf_pos = 0.0f;   // Eased towards `selected`; the difference is the slide.
     float shelf_flip = 0.0f;  // Eased towards 0 (front) or 1 (back).
+    float shelf_last_time = -1.0f; // UiTime() of the last shelf frame, for the easing.
+    int shelf_lap = 0; // Endless shelf: times it went round since it last settled, either way.
     bool shelf_forward = false; // The selected case is forward: A starts it, B puts it back.
     float shelf_zoom = 0.0f;    // Eased towards 0 or 1 with the above.
     float shelf_spin_yaw = 0.0f, shelf_spin_pitch = 0.0f; // Eased towards the right stick.
@@ -1312,16 +1314,16 @@ private:
         if (count > 0) {
             const int before = selected;
             if (nav & DirLeft) {
-                selected = std::max(0, selected - 1);
+                ShelfStep(-1);
             }
             if (nav & DirRight) {
-                selected = std::min(count - 1, selected + 1);
+                ShelfStep(1);
             }
             if (down & HidNpadButton_ZL) {
-                selected = std::max(0, selected - 5);
+                ShelfStep(-5);
             }
             if (down & HidNpadButton_ZR) {
-                selected = std::min(count - 1, selected + 5);
+                ShelfStep(5);
             }
             if (selected != before) {
                 shelf_back = false;
@@ -1513,20 +1515,20 @@ private:
             confirm = ConfirmPrompt{"Close Toronja?", {"Returns to the Homebrew Menu."}, "",
                                     "Close", [this] { exit_requested = true; }, {}};
         } else if (count > 0 && within(l.prev_x, l.arrows_y, l.arrow_radius)) {
-            selected = std::max(0, selected - 1);
+            ShelfStep(-1);
             shelf_back = false;
         } else if (count > 0 && within(l.next_x, l.arrows_y, l.arrow_radius)) {
-            selected = std::min(count - 1, selected + 1);
+            ShelfStep(1);
             shelf_back = false;
         } else if (count > 0 && ty >= l.shelf_y && ty < l.shelf_y + l.shelf_h) {
             // The cover in the middle starts the game; either side slides the shelf.
             const int centre = g_screen_w / 2;
             const int half = l.shelf_h * 35 / 100;
             if (tx < centre - half) {
-                selected = std::max(0, selected - 1);
+                ShelfStep(-1);
                 shelf_back = false;
             } else if (tx > centre + half) {
-                selected = std::min(count - 1, selected + 1);
+                ShelfStep(1);
                 shelf_back = false;
             } else {
                 shelf_forward = true; // A second tap starts it.
@@ -1534,22 +1536,137 @@ private:
         }
     }
 
+    // The shelf goes round without end (nx2-flow's endless shelf): past the last game the
+    // first comes again, either way. Not in a pile, whose games go under the floor.
+    bool ShelfLoops() const {
+        return filtered.size() > 1 && LibraryStyle() != ShelfStyle::Pile;
+    }
+
+    // Moves the selection by `n` games; on an endless shelf it goes round, and `shelf_lap`
+    // keeps the eased position going the same way instead of sliding back across them all.
+    void ShelfStep(int n) {
+        const int count = static_cast<int>(filtered.size());
+        if (count <= 0) {
+            return;
+        }
+        if (!ShelfLoops()) {
+            selected = std::clamp(selected + n, 0, count - 1);
+            return;
+        }
+        const int moved = selected + n;
+        shelf_lap += moved >= 0 ? moved / count : -((count - 1 - moved) / count);
+        selected = ((moved % count) + count) % count;
+    }
+
+    // A case for a game with no cover (after nx2-flow's App::MadeCover): coloured after its
+    // icon (or its name, with no icon), the icon large, the title below and the publisher at
+    // the foot. Made once per game, in a 3DS case's shape.
+    const Image* MadeCover(std::size_t index) {
+        if (made_covers.size() != games.size()) {
+            made_covers.assign(games.size(), Image{});
+        }
+        Image& made = made_covers[index];
+        if (!made.Empty()) {
+            return &made;
+        }
+        const GameEntry& game = games[index];
+        constexpr int H = 400;
+        const int W = static_cast<int>(H * kCaseAspect);
+        Canvas canvas;
+        canvas.Resize(W, H);
+        u32 sum[3] = {0x50, 0x58, 0x64};
+        if (!game.icon.empty()) {
+            u64 total[3] = {0, 0, 0};
+            for (const u32 px : game.icon) {
+                total[0] += px & 0xFF;
+                total[1] += (px >> 8) & 0xFF;
+                total[2] += (px >> 16) & 0xFF;
+            }
+            for (int k = 0; k < 3; ++k) {
+                sum[k] = static_cast<u32>(total[k] / game.icon.size());
+            }
+        } else {
+            u32 hash = 2166136261u;
+            for (const char ch : game.title) {
+                hash = (hash ^ static_cast<u8>(ch)) * 16777619u;
+            }
+            sum[0] = 0x40 + (hash & 0x7F);
+            sum[1] = 0x40 + ((hash >> 8) & 0x7F);
+            sum[2] = 0x40 + ((hash >> 16) & 0x7F);
+        }
+        const u32 base = MakeColor(static_cast<u8>(sum[0]), static_cast<u8>(sum[1]),
+                                   static_cast<u8>(sum[2]));
+        FillGradientV(canvas, 0, 0, W, H, MixColor(base, MakeColor(0, 0, 0), 0.30f),
+                      MixColor(base, MakeColor(0, 0, 0), 0.78f));
+        constexpr int side = 176, top = 34;
+        if (!game.icon.empty() && game.icon_size > 0) {
+            canvas.BlitIcon(game.icon, game.icon_size, (W - side) / 2, top, side);
+        } else {
+            FillDisc(canvas, W / 2.0f, top + side / 2.0f, side * 0.42f,
+                     MixColor(base, MakeColor(255, 255, 255), 0.18f));
+            const std::string initial = game.title.substr(0, game.title.empty() ? 0 : 1);
+            g_font.Draw(canvas, (W - g_font.Measure(initial, 96)) / 2, top + side / 2 + 34,
+                        initial, 96, MakeColor(255, 255, 255));
+        }
+        std::vector<std::string> lines = WrapLines(g_font, game.title, 26, W - 40);
+        if (lines.size() > 2) {
+            lines.resize(2);
+            lines.back() = g_font.Truncate(lines.back() + " ...", 26, W - 40);
+        }
+        int y = top + side + 46;
+        for (const std::string& line : lines) {
+            g_font.Draw(canvas, (W - g_font.Measure(line, 26)) / 2, y, line, 26,
+                        MakeColor(255, 255, 255));
+            y += 32;
+        }
+        const std::string publisher = g_font.Truncate(game.publisher, 16, W - 40);
+        g_font.Draw(canvas, (W - g_font.Measure(publisher, 16)) / 2, H - 20, publisher, 16,
+                    WithAlpha(MakeColor(255, 255, 255), 0xB0));
+        made.w = W;
+        made.h = H;
+        made.px.assign(canvas.Data(), canvas.Data() + static_cast<std::size_t>(W) * H);
+        return &made;
+    }
+
     void DrawShelfHome(Canvas& c) {
         const int count = static_cast<int>(filtered.size());
-        // Ease towards the selection: this is all the sliding and turning there is.
-        const float target = static_cast<float>(selected);
-        shelf_pos += (target - shelf_pos) * 0.26f;
+        // The easing goes by the time since the last frame (nx2-flow's way), so the shelf
+        // moves at the same speed whatever the frame rate: each rate below is the share of
+        // the way covered in one 60 Hz frame.
+        const float now = UiTime();
+        float dt = shelf_last_time < 0.0f ? 1.0f / 60.0f : now - shelf_last_time;
+        shelf_last_time = now;
+        dt = std::clamp(dt, 0.0f, 0.1f);
+        const auto ease = [dt](float rate) {
+            return 1.0f - std::pow(1.0f - rate, dt * 60.0f);
+        };
+        // Ease towards the selection: this is all the sliding and turning there is. On an
+        // endless shelf the position runs on past the games' own places (shelf_lap); once
+        // it is no longer endless it comes back to them at once.
+        const bool loops = ShelfLoops();
+        if (!loops && shelf_lap != 0) {
+            shelf_lap = 0;
+            shelf_pos = static_cast<float>(selected);
+        }
+        const float target = static_cast<float>(selected + shelf_lap * std::max(count, 1));
+        shelf_pos += (target - shelf_pos) * ease(0.26f);
         if (std::abs(target - shelf_pos) < 0.003f) {
             shelf_pos = target;
         }
-        shelf_pos = std::clamp(shelf_pos, 0.0f, static_cast<float>(std::max(0, count - 1)));
+        if (!loops) {
+            shelf_pos = std::clamp(shelf_pos, 0.0f, static_cast<float>(std::max(0, count - 1)));
+        } else if (shelf_pos == target && shelf_lap != 0) {
+            // Settled: back to the games' own places, where nothing moves.
+            shelf_lap = 0;
+            shelf_pos = static_cast<float>(selected);
+        }
         const float flip_target = shelf_back ? 1.0f : 0.0f;
-        shelf_flip += (flip_target - shelf_flip) * 0.20f;
+        shelf_flip += (flip_target - shelf_flip) * ease(0.20f);
         if (std::abs(flip_target - shelf_flip) < 0.004f) {
             shelf_flip = flip_target;
         }
         const float zoom_target = shelf_forward && count > 0 ? 1.0f : 0.0f;
-        shelf_zoom += (zoom_target - shelf_zoom) * 0.20f;
+        shelf_zoom += (zoom_target - shelf_zoom) * ease(0.20f);
         if (std::abs(zoom_target - shelf_zoom) < 0.004f) {
             shelf_zoom = zoom_target;
         }
@@ -1562,23 +1679,23 @@ private:
         if (shelf_forward && count > 0) {
             // Held, not tapped: the view glides.
             if (held & HidNpadButton_ZR) {
-                shelf_look_scale = std::min(2.6f, shelf_look_scale * 1.022f);
+                shelf_look_scale = std::min(2.6f, shelf_look_scale * std::pow(1.022f, dt * 60.0f));
             }
             if (held & HidNpadButton_ZL) {
-                shelf_look_scale = std::max(0.55f, shelf_look_scale / 1.022f);
+                shelf_look_scale = std::max(0.55f, shelf_look_scale / std::pow(1.022f, dt * 60.0f));
             }
             // The view moves the way the stick is pushed, so the case goes the other way.
             const float reach_x = g_screen_w * 0.55f, reach_y = g_screen_h * 0.45f;
-            shelf_look_x = std::clamp(shelf_look_x - axis(stick_left.x) * 9.0f, -reach_x, reach_x);
-            shelf_look_y = std::clamp(shelf_look_y + axis(stick_left.y) * 9.0f, -reach_y, reach_y);
+            shelf_look_x = std::clamp(shelf_look_x - axis(stick_left.x) * 540.0f * dt, -reach_x, reach_x);
+            shelf_look_y = std::clamp(shelf_look_y + axis(stick_left.y) * 540.0f * dt, -reach_y, reach_y);
         } else if (shelf_zoom <= 0.0f) {
             shelf_look_scale = 1.0f;
             shelf_look_x = shelf_look_y = 0.0f;
         }
         const float yaw_target = -axis(stick_right.x) * 2.7f;
         const float pitch_target = axis(stick_right.y) * 0.95f;
-        shelf_spin_yaw += (yaw_target - shelf_spin_yaw) * 0.22f;
-        shelf_spin_pitch += (pitch_target - shelf_spin_pitch) * 0.22f;
+        shelf_spin_yaw += (yaw_target - shelf_spin_yaw) * ease(0.22f);
+        shelf_spin_pitch += (pitch_target - shelf_spin_pitch) * ease(0.22f);
         if (std::abs(shelf_spin_yaw) < 0.002f && yaw_target == 0.0f) {
             shelf_spin_yaw = 0.0f;
         }
@@ -1586,49 +1703,12 @@ private:
             shelf_spin_pitch = 0.0f;
         }
 
-        // Until the covers round the selected game are in memory the shelf waits, behind
-        // a bar: icons turning into covers one at a time looked like something going
-        // wrong. Fifteen seconds at most; a game with no cover file is not waited for.
-        if (covers_loading && (!IsCoversShown() || count == 0)) {
-            covers_loading = false;
-        }
-        if (covers_loading) {
-            int total = 0, ready = 0;
-            int load_budget = 1;
-            for (int i = std::max(0, selected - 6); i < count && i <= selected + 6; ++i) {
-                const GameEntry& game = games[filtered[i]];
-                if (!HasCoverFile(game.game_code, game.program_id)) {
-                    continue;
-                }
-                ++total;
-                const int before = load_budget;
-                const auto art = GetCover(game.game_code, game.program_id, load_budget);
-                // Loaded, or tried before and unreadable: either way no longer awaited.
-                if (art || (load_budget == before && before > 0)) {
-                    ++ready;
-                }
-            }
-            const float waited = UiTime() - covers_loading_since;
-            if (ready >= total || waited > 15.0f || waited < 0.0f) {
-                covers_loading = false;
-            } else {
-                FillGradientV(c, 0, 0, g_screen_w, g_screen_h, kColShelfTop, kColShelfHorizon);
-                g_font.Draw(c, 28, 40, "Toronja", 24, kColText);
-                const std::string text = "Loading covers  " + std::to_string(ready) + " / " +
-                                         std::to_string(total);
-                g_font.Draw(c, (g_screen_w - g_font.Measure(text, 22)) / 2, g_screen_h / 2 - 22,
-                            text, 22, kColText);
-                const int bar_w = std::min(460, g_screen_w - 120);
-                const int bar_x = (g_screen_w - bar_w) / 2, bar_y = g_screen_h / 2 + 4;
-                c.FillRoundRect(bar_x, bar_y, bar_w, 12, 6, kColSurfaceHi);
-                c.FillRoundRect(bar_x, bar_y, std::max(12, bar_w * ready / std::max(1, total)), 12,
-                                6, kColAccent);
-                return;
-            }
-        }
+        // No waiting screen (nx2-flow's way): a game whose cover isn't in memory yet wears a
+        // case made from its icon and its name (MadeCover) until the cover arrives, two a frame.
+        covers_loading = false;
 
         frame_covers.clear();
-        int budget = 1; // At most one cover decoded per frame.
+        int budget = 2; // At most two covers decoded per frame.
         const auto get = [&](int i) {
             const GameEntry& game = games[filtered[i]];
             ShelfItem item;
@@ -1638,9 +1718,23 @@ private:
                 item.cover = &art->image;
                 item.full_wrap = art->full_wrap;
                 frame_covers.push_back(std::move(art));
+            } else if (IsCoversShown()) {
+                item.cover = MadeCover(static_cast<std::size_t>(filtered[i]));
             }
             item.icon = &game.icon;
             item.icon_size = game.icon_size;
+            {
+                const std::size_t index = static_cast<std::size_t>(filtered[i]);
+                if (icon_images.size() != games.size()) {
+                    icon_images.assign(games.size(), Image{});
+                }
+                Image& image = icon_images[index];
+                if (image.Empty() && !game.icon.empty() && game.icon_size > 0) {
+                    image.w = image.h = game.icon_size;
+                    image.px = game.icon;
+                }
+                item.icon_image = &image;
+            }
             item.title = game.title;
             item.publisher = game.publisher;
             item.badge = game.file_type;
@@ -1669,6 +1763,7 @@ private:
         view.style = LibraryStyle();
         view.position = shelf_pos;
         view.count = count;
+        view.loop = ShelfLoops();
         view.flip = shelf_flip;
         const Banner::Model* banner =
             count > 0 && GetForwardView() == 1 && (shelf_forward || shelf_zoom > 0.0f)
@@ -1768,6 +1863,10 @@ private:
                       facts, "A / B / X  Close");
     }
     std::vector<GameEntry> games;
+    // Each game's icon as an Image, made the first time the shelf shows it (`games`'s order).
+    std::vector<Image> icon_images;
+    // A case made for each game with no cover yet (MadeCover), same order.
+    std::vector<Image> made_covers;
     std::vector<int> filtered; // Indices into `games` after search filtering.
     int selected = 0;          // Index into `filtered`.
     int scroll_row = 0;
@@ -1895,6 +1994,8 @@ private:
 
     void Rescan() {
         games = ScanGames();
+        icon_images.clear();
+        made_covers.clear();
         paths = GetPaths();
         RefreshRomsDir2Presence();
         // Only seeds the Install page's starting folder: once it has been browsed, an empty
@@ -1911,6 +2012,7 @@ private:
                 if (games[filtered[i]].path == last) {
                     selected = i;
                     shelf_pos = static_cast<float>(i);
+                    shelf_lap = 0;
                     break;
                 }
             }
@@ -2111,6 +2213,7 @@ private:
         selected = std::clamp(selected, 0, std::max(0, static_cast<int>(filtered.size()) - 1));
         scroll_row = 0;
         shelf_pos = static_cast<float>(selected);
+        shelf_lap = 0;
     }
 
     // Returns true if the menu should return `result` to the caller.
@@ -2398,6 +2501,8 @@ private:
         if (ok) {
             // A successful install may have put a new title in the library's reach.
             games = ScanGames();
+        icon_images.clear();
+        made_covers.clear();
             ApplyFilter();
         }
     }

@@ -3,11 +3,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 #include <curl/curl.h>
 #include <sys/stat.h>
@@ -363,8 +367,75 @@ std::string ReadGameCode(const std::string& path) {
     return code;
 }
 
+namespace {
+
+// Covers are read and decoded on a thread of their own, so the shelf keeps moving while
+// they load: GetCover asks for one and returns nothing yet, and picks it up a few frames
+// later. The cache itself is only touched by the menu's thread.
+struct LoadRequest {
+    std::string key;
+    std::string game_code;
+    std::uint64_t program_id{};
+};
+struct LoadResult {
+    std::string key;
+    std::shared_ptr<const CoverArt> art;
+};
+std::mutex s_load_mutex;
+std::condition_variable s_load_wake;
+std::deque<LoadRequest> s_load_queue;
+std::vector<LoadResult> s_load_done;
+std::unordered_set<std::string> s_load_pending; // Menu thread only.
+bool s_loader_started = false;                  // Menu thread only.
+
+void LoaderThread() {
+    for (;;) {
+        LoadRequest request;
+        {
+            std::unique_lock lock(s_load_mutex);
+            s_load_wake.wait(lock, [] { return !s_load_queue.empty(); });
+            // The newest request first: it is the game the shelf has just come to.
+            request = std::move(s_load_queue.back());
+            s_load_queue.pop_back();
+        }
+        bool full = false;
+        std::string path = FindCoverFile(request.game_code, full);
+        if (path.empty() && request.program_id != 0) {
+            path = FindCoverFile(TitleIdText(request.program_id), full);
+        }
+        LoadResult result{std::move(request.key), nullptr};
+        if (!path.empty()) {
+            result.art = LoadCoverFile(path, full);
+        }
+        std::lock_guard lock(s_load_mutex);
+        s_load_done.push_back(std::move(result));
+    }
+}
+
+/// Takes in what the loader finished since the last frame.
+void CollectLoaded() {
+    std::vector<LoadResult> done;
+    {
+        std::lock_guard lock(s_load_mutex);
+        done.swap(s_load_done);
+    }
+    for (LoadResult& result : done) {
+        s_load_pending.erase(result.key);
+        CacheEntry entry;
+        entry.last_used = ++s_clock;
+        entry.art = std::move(result.art);
+        s_cache[result.key] = std::move(entry);
+    }
+    if (!done.empty()) {
+        EvictIfNeeded();
+    }
+}
+
+} // namespace
+
 std::shared_ptr<const CoverArt> GetCover(const std::string& game_code, std::uint64_t program_id,
                                          int& budget) {
+    CollectLoaded();
     if (s_seen_generation != s_generation.load()) {
         // New files arrived: forget the "nothing here" answers.
         s_seen_generation = s_generation.load();
@@ -380,24 +451,21 @@ std::shared_ptr<const CoverArt> GetCover(const std::string& game_code, std::uint
         it->second.last_used = ++s_clock;
         return it->second.art;
     }
-    if (budget <= 0) {
+    if (budget <= 0 || s_load_pending.count(key) != 0) {
         return nullptr;
     }
     --budget;
-    bool full = false;
-    std::string path = FindCoverFile(game_code, full);
-    if (path.empty() && program_id != 0) {
-        path = FindCoverFile(TitleIdText(program_id), full);
+    if (!s_loader_started) {
+        s_loader_started = true;
+        std::thread(LoaderThread).detach();
     }
-    CacheEntry entry;
-    entry.last_used = ++s_clock;
-    if (!path.empty()) {
-        entry.art = LoadCoverFile(path, full);
+    s_load_pending.insert(key);
+    {
+        std::lock_guard lock(s_load_mutex);
+        s_load_queue.push_back({key, game_code, program_id});
     }
-    const auto art = entry.art;
-    s_cache.emplace(key, std::move(entry));
-    EvictIfNeeded();
-    return art;
+    s_load_wake.notify_one();
+    return nullptr;
 }
 
 bool HasCoverFile(const std::string& game_code, std::uint64_t program_id) {

@@ -51,6 +51,44 @@ inline void FillGradientV(Canvas& c, int x, int y, int w, int h, u32 top, u32 bo
     }
 }
 
+/// The shelf's wall and floor (two vertical gradients), drawn once into a buffer and copied
+/// a row at a time after that: they were the two biggest fills of every frame.
+inline void FillBackdrop(Canvas& c, int w, int h, int floor) {
+    struct Cached {
+        int w = -1, h = -1, floor = -1;
+        u32 colors[4]{};
+        std::vector<u32> rows; // One colour per row: every row is a single colour.
+    };
+    static Cached cache;
+    const u32 colors[4] = {kColShelfTop, kColShelfHorizon, kColFloorNear, kColFloorFar};
+    floor = std::clamp(floor, 0, h);
+    if (cache.w != w || cache.h != h || cache.floor != floor ||
+        !std::equal(std::begin(colors), std::end(colors), std::begin(cache.colors))) {
+        cache.w = w;
+        cache.h = h;
+        cache.floor = floor;
+        std::copy(std::begin(colors), std::end(colors), std::begin(cache.colors));
+        cache.rows.resize(static_cast<std::size_t>(std::max(h, 0)));
+        for (int row = 0; row < h; ++row) {
+            if (row < floor) {
+                cache.rows[row] = MixColor(colors[0], colors[1],
+                                           floor <= 1 ? 0.0f : row / float(floor - 1));
+            } else {
+                const int fh = h - floor;
+                cache.rows[row] = MixColor(colors[2], colors[3],
+                                           fh <= 1 ? 0.0f : (row - floor) / float(fh - 1));
+            }
+        }
+    }
+    const int cw = std::min(w, c.Width());
+    const int ch = std::min(h, c.Height());
+    u32* const data = c.Data();
+    for (int row = 0; row < ch; ++row) {
+        u32* const line = data + static_cast<std::size_t>(row) * c.Width();
+        std::fill(line, line + cw, cache.rows[row]);
+    }
+}
+
 /// A disc with a soft edge. `r_inner` > 0 makes it a ring.
 inline void FillDisc(Canvas& c, float cx, float cy, float r, u32 color, float r_inner = 0.0f) {
     const int x0 = static_cast<int>(std::floor(cx - r - 1)), x1 = static_cast<int>(cx + r + 2);
@@ -373,6 +411,7 @@ struct ShelfItem {
     bool full_wrap{};
     const std::vector<u32>* icon{}; // Square, `icon_size` a side.
     int icon_size{};
+    const Image* icon_image{}; // The icon as an Image, kept by the caller (saves a copy a frame).
     std::string_view title;
     std::string_view publisher;
     std::string_view badge;             // File type and the like.
@@ -678,7 +717,11 @@ inline void DrawCase3D(Canvas& c, Font& font, const ShelfItem& item, const BoxPo
     static Image icon_face;
     const Image* art = item.cover != nullptr && !item.cover->Empty() ? item.cover : nullptr;
     bool wrap = art != nullptr && item.full_wrap;
-    if (art == nullptr && item.icon != nullptr && !item.icon->empty() && item.icon_size > 0) {
+    if (art == nullptr && item.icon_image != nullptr && !item.icon_image->Empty()) {
+        art = item.icon_image;
+        wrap = false;
+    } else if (art == nullptr && item.icon != nullptr && !item.icon->empty() &&
+               item.icon_size > 0) {
         icon_face.w = icon_face.h = item.icon_size;
         icon_face.px = *item.icon;
         art = &icon_face;
@@ -866,7 +909,13 @@ struct ShelfView {
     float spin_pitch{};
     float look_scale{1.0f};     // Forward: nearer or farther (ZL / ZR).
     float look_x{}, look_y{};   // Forward: the view moved sideways and up or down, pixels.
+    bool loop{}; // Endless: past the last game the first comes again (position runs on past count).
 };
+
+/// The game a place on an endless shelf shows (a place's index runs on past either end).
+inline int ShelfIndex(const ShelfView& v, int place) {
+    return v.loop && v.count > 0 ? ((place % v.count) + v.count) % v.count : place;
+}
 
 inline float ShelfCaseHeight(const ShelfView& v) {
     return std::min(v.h * 0.58f, v.w * 0.40f / kCaseAspect * 1.6f);
@@ -1020,7 +1069,7 @@ inline void DrawShelfCases(Canvas& c, Font& font, const ShelfView& v,
     const bool pile = v.style == ShelfStyle::Pile;
     const int reach = v.style == ShelfStyle::Bookshelf ? 26 : pile ? 9 : 3;
     const auto draw = [&](int index, bool mirror) {
-        if (index < 0 || index >= v.count) {
+        if (!v.loop && (index < 0 || index >= v.count)) {
             return;
         }
         const bool selected = index == centre;
@@ -1034,7 +1083,7 @@ inline void DrawShelfCases(Canvas& c, Font& font, const ShelfView& v,
         if (p.cx < v.x - p.h || p.cx > v.x + v.w + p.h) {
             return;
         }
-        const ShelfItem item = get(index);
+        const ShelfItem item = get(ShelfIndex(v, index));
         if (mirror) {
             DrawCase3D(c, font, item, p, shade_to, false, floor);
         } else {
@@ -1100,7 +1149,7 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
         const float gap = p.lift + bob;
         const bool left_side = d < 0;
 
-        const ShelfItem item = get(index);
+        const ShelfItem item = get(ShelfIndex(v, index));
         const bool selected = index == centre;
         const float turn = selected ? v.flip : 0.0f;
         const bool show_back = turn > 0.5f;
@@ -1152,12 +1201,16 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
             q.h0 = q.h1 = side;
             q.top0 = q.top1 = floor - gap - side - rise;
             if (has_icon) {
-                icon_image.w = icon_image.h = item.icon_size;
-                icon_image.px = *item.icon;
-                if (forward < 0.5f) {
-                    BlitQuad(c, icon_image, q, 0.0f, 1.0f, p.shade, shade_to, true, false, gap);
+                const Image* icon_src = item.icon_image;
+                if (icon_src == nullptr || icon_src->Empty()) {
+                    icon_image.w = icon_image.h = item.icon_size;
+                    icon_image.px = *item.icon;
+                    icon_src = &icon_image;
                 }
-                BlitQuad(c, icon_image, q, 0.0f, 1.0f, p.shade, shade_to, false, selected);
+                if (forward < 0.5f) {
+                    BlitQuad(c, *icon_src, q, 0.0f, 1.0f, p.shade, shade_to, true, false, gap);
+                }
+                BlitQuad(c, *icon_src, q, 0.0f, 1.0f, p.shade, shade_to, false, selected);
             } else {
                 // Not even an icon: a soft disc with the first letter of the title.
                 const float r = side / 2;
@@ -1249,15 +1302,15 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
 
     // Far to near, so nearer covers overlap the ones behind; the selected one goes last.
     for (int k = reach; k >= 1; --k) {
-        if (centre - k >= 0) {
+        if (v.loop || centre - k >= 0) {
             draw_one(centre - k);
         }
-        if (centre + k < v.count) {
+        if (v.loop || centre + k < v.count) {
             draw_one(centre + k);
         }
     }
     DimShelf(c, v, shade_to);
-    if (centre >= 0 && centre < v.count) {
+    if (v.loop || (centre >= 0 && centre < v.count)) {
         draw_one(centre);
     }
 }
@@ -1454,6 +1507,7 @@ struct HomeView {
     ShelfStyle style{ShelfStyle::Coverflow};
     float position{};
     int count{};
+    bool loop{}; // An endless shelf (ShelfView::loop).
     float flip{};
     float time{};
     std::string_view app_name;
@@ -1524,6 +1578,7 @@ inline HomeLayout DrawHome(Canvas& c, Font& font, const HomeView& v,
     shelf.style = v.style;
     shelf.position = v.position;
     shelf.count = v.count;
+    shelf.loop = v.loop;
     shelf.flip = v.flip;
     shelf.time = v.time;
     shelf.zoom = v.zoom;
@@ -1536,8 +1591,7 @@ inline HomeLayout DrawHome(Canvas& c, Font& font, const HomeView& v,
     // Backdrop: a wall that brightens towards the horizon, then a floor that takes the
     // reflections and falls away into the bottom of the screen.
     const int floor = static_cast<int>(ShelfFloorY(shelf));
-    FillGradientV(c, 0, 0, v.screen_w, floor, kColShelfTop, kColShelfHorizon);
-    FillGradientV(c, 0, floor, v.screen_w, v.screen_h - floor, kColFloorNear, kColFloorFar);
+    FillBackdrop(c, v.screen_w, v.screen_h, floor);
 
     // Top line: the app on the left, where we are in the library on the right.
     const int name_w = font.Draw(c, 28, 40, v.app_name, 24, kColText);
