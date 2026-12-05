@@ -43,6 +43,11 @@ if ! command -v bison >/dev/null 2>&1 || ! command -v flex >/dev/null 2>&1; then
   echo ">>> Installing bison and flex ..."
   apt-get update -qq && apt-get install -y -qq --no-install-recommends bison flex >/dev/null
 fi
+# mesa's tables are generated with python's mako.
+if ! python3 -c 'import mako' >/dev/null 2>&1; then
+  echo ">>> Installing python3-mako ..."
+  apt-get update -qq && apt-get install -y -qq --no-install-recommends python3-mako >/dev/null
+fi
 
 CACHE_ARGS=()
 if command -v ccache >/dev/null 2>&1; then
