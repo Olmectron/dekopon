@@ -141,8 +141,21 @@ vieja con R3 en "Cycle Screen Layout", R3 pasa al menú una sola vez.
 
 ## Estado de los builds
 
-[ver el mensaje del commit / el reporte de la sesión: compilación completa en CI pendiente de
-permiso para empujar la rama]
+Las dos compilan completas en CI (workflows `toronja-switch1` y `toronja-switch2` con
+`workflow_dispatch` sobre esta rama):
+
+| Build | Run | Resultado | Artefacto |
+|---|---|---|---|
+| Switch 1 (deko3d por defecto, Vulkan/NXVK y software seleccionables) | 47452275916 | OK, 25 min | `toronja.nro` 39.7 MB + `toronja-game-entry.nro` 249 KB |
+| Switch 2 (Vulkan/OunceVK por defecto) | 47449990761 | OK, 21 min | `toronja.nro` 33.5 MB + `toronja-game-entry.nro` 376 KB |
+
+- El primer intento de Switch 1 (47449986500) falló sólo porque la imagen de CI no traía el
+  módulo `mako` de Python que uam usa para generar las tablas de mesa; `docker/switch1/build.sh`
+  ahora lo instala (como bison y flex) si falta.
+- `tools/hybrid/make_game_entry.py` se probó sobre el `toronja-game-entry.nro` que sale de CI:
+  escribe la ruta del juego y de Toronja y el título en los assets.
+- **No probado en consola**: ni el arranque con deko3d, ni la pantalla de inicio, ni la entrada
+  por juego, ni la velocidad frente a Vulkan. Es lo siguiente que hay que medir.
 
 ## CPU híbrido: código recompilado donde existe, JIT donde falta
 
