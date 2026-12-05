@@ -28,6 +28,11 @@
 namespace Deko3D {
 
 namespace {
+// The first draws of a run, logged in detail (what is drawn, into what, with which textures).
+int s_trace_draws = 60;
+} // namespace
+
+namespace {
 
 constexpr u32 CmdBufSize = 512 * 1024;
 constexpr u32 StreamBufferSize = 8 * 1024 * 1024;
@@ -58,7 +63,7 @@ void RasterizerDeko3D::StreamBuffer::Create(DkDevice device, u32 bytes) {
     size = AlignUp(bytes, DK_MEMBLOCK_ALIGNMENT);
     DkMemBlockMaker maker;
     dkMemBlockMakerDefaults(&maker, device, size);
-    maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+    maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached;
     memblock = dkMemBlockCreate(&maker);
     cpu_addr = static_cast<u8*>(dkMemBlockGetCpuAddr(memblock));
     gpu_addr = dkMemBlockGetGpuAddr(memblock);
@@ -120,7 +125,7 @@ RasterizerDeko3D::RasterizerDeko3D(Memory::MemorySystem& memory, Pica::PicaCore&
                     NumSamplerDescriptors * static_cast<u32>(sizeof(DkSamplerDescriptor)),
                 DK_MEMBLOCK_ALIGNMENT);
     dkMemBlockMakerDefaults(&maker, device, descriptor_size);
-    maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+    maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached;
     descriptor_memblock = dkMemBlockCreate(&maker);
     auto* const descriptor_base = static_cast<u8*>(dkMemBlockGetCpuAddr(descriptor_memblock));
     image_descriptors = reinterpret_cast<DkImageDescriptor*>(descriptor_base);
@@ -378,6 +383,11 @@ void RasterizerDeko3D::SyncTextureUnits() {
 
         Surface& surface = res_cache.GetTextureSurface(texture);
         Sampler& sampler = res_cache.GetSampler(texture.config);
+        if (s_trace_draws > 0) {
+            LOG_INFO(Render, "deko3d trace:   tex{} {} {}x{} image={}", unit,
+                     VideoCore::PixelFormatAsString(surface.pixel_format), surface.width,
+                     surface.height, surface.Image() != nullptr);
+        }
         if (surface.Image() == nullptr) {
             DkImageView view;
             dkImageViewDefaults(&view, &null_2d_image);
@@ -824,6 +834,18 @@ void RasterizerDeko3D::Draw(bool accelerate, bool is_indexed) {
     // A specialised fragment shader for this PICA state.
     const DkShader* fsh = GetFragmentShader();
     const bool use_uber = fsh == nullptr;
+    if (s_trace_draws > 0) {
+        --s_trace_draws;
+        const auto& fb_regs = regs.framebuffer.framebuffer;
+        LOG_INFO(Render,
+                 "deko3d trace: draw accel={} indexed={} uber={} color={} (fmt {}) {}x{} at {:#x} "
+                 "depth={} vtx={} index_min={}",
+                 accelerate, is_indexed, use_uber, has_color,
+                 static_cast<u32>(fb_regs.color_format.Value()), fb_regs.GetWidth(),
+                 fb_regs.GetHeight(), fb_regs.GetColorBufferPhysicalAddress(), has_depth,
+                 accelerate ? regs.pipeline.num_vertices : static_cast<u32>(vertex_batch.size()),
+                 accelerate ? vertex_info.vs_input_index_min : 0u);
+    }
     if (use_uber) {
         fsh = &uber_fsh;
     }
@@ -981,6 +1003,8 @@ void RasterizerDeko3D::Draw(bool accelerate, bool is_indexed) {
         dkCmdBufBindVtxBuffer(cb, 0, vertex_addr, vertex_bytes);
         dkCmdBufDraw(cb, DkPrimitive_Triangles, vertex_count, 1, 0, 0);
     }
+    // The draw's pixels out of the render caches before anything copies or samples them.
+    dkCmdBufBarrier(cb, DkBarrier_Fragments, 0);
 
     SubmitCmd();
 }

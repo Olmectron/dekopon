@@ -126,7 +126,7 @@ TextureRuntime::TextureRuntime(DkDevice device_, DkQueue queue_) : device{device
     image_pool =
         std::make_unique<MemoryPool>(device, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
     data_pool = std::make_unique<MemoryPool>(
-        device, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+        device, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached);
 
     DkMemBlockMaker maker;
     dkMemBlockMakerDefaults(&maker, device, TransferCmdBufSize);
@@ -165,7 +165,7 @@ void TextureRuntime::CreateStaging(StagingBuffer& buffer, u32 size) {
 
     DkMemBlockMaker maker;
     dkMemBlockMakerDefaults(&maker, device, size);
-    maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+    maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached;
     buffer.memblock = dkMemBlockCreate(&maker);
     buffer.cpu_addr = static_cast<u8*>(dkMemBlockGetCpuAddr(buffer.memblock));
     buffer.gpu_addr = dkMemBlockGetGpuAddr(buffer.memblock);
@@ -189,6 +189,10 @@ void TextureRuntime::EnsureStaging(StagingBuffer& buffer, u32 size) {
 DkCmdBuf TextureRuntime::TransferBegin() {
     dkCmdBufClear(transfer_cmdbuf);
     dkCmdBufAddMemory(transfer_cmdbuf, cmdbuf_memblock, 0, TransferCmdBufSize);
+    // As 3ds-nx's dkgl does before a copy, a blit or a read-back: what was drawn has left the
+    // render caches, and no texture or descriptor read sees an image's old contents.
+    dkCmdBufBarrier(transfer_cmdbuf, DkBarrier_Fragments,
+                    DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
     return transfer_cmdbuf;
 }
 

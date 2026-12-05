@@ -434,6 +434,10 @@ void EmuThread(std::string path) {
 
 } // namespace
 
+void LogInstantlyUntilGameRuns() {
+    ForceInstantLog();
+}
+
 bool ReadRomInfo(const std::string& path, u64& program_id, std::string& title) {
     auto loader = Loader::GetLoader(path);
     if (!loader) {

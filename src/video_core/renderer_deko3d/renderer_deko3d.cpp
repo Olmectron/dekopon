@@ -159,7 +159,7 @@ void RendererDeko3D::InitDeko3D(void* window_handle) {
                 NumSamplers * static_cast<u32>(sizeof(DkSamplerDescriptor)),
             DK_MEMBLOCK_ALIGNMENT);
         dkMemBlockMakerDefaults(&memblock_maker, device, descriptor_size);
-        memblock_maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+        memblock_maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached;
         frame.descriptor_memblock = dkMemBlockCreate(&memblock_maker);
         const DkGpuAddr descriptor_base = dkMemBlockGetGpuAddr(frame.descriptor_memblock);
         frame.image_descriptor_set = descriptor_base;
@@ -167,15 +167,15 @@ void RendererDeko3D::InitDeko3D(void* window_handle) {
             descriptor_base + NumImageDescriptors * static_cast<u32>(sizeof(DkImageDescriptor));
 
         dkMemBlockMakerDefaults(&memblock_maker, device, StagingMemorySize);
-        memblock_maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+        memblock_maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached;
         frame.staging_memblock = dkMemBlockCreate(&memblock_maker);
 
         dkMemBlockMakerDefaults(&memblock_maker, device, VertexMemorySize);
-        memblock_maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+        memblock_maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached;
         frame.vertex_memblock = dkMemBlockCreate(&memblock_maker);
 
         dkMemBlockMakerDefaults(&memblock_maker, device, OverlayVertexMemorySize);
-        memblock_maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+        memblock_maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached;
         frame.overlay_vertex_memblock = dkMemBlockCreate(&memblock_maker);
     }
 
@@ -374,11 +374,11 @@ void RendererDeko3D::CreateOverlayAtlas() {
 
     constexpr u32 atlas_bytes = Font::kAtlasWidth * Font::kAtlasHeight;
     dkMemBlockMakerDefaults(&memblock_maker, device, AlignUp(atlas_bytes, DK_MEMBLOCK_ALIGNMENT));
-    memblock_maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+    memblock_maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached;
     DkMemBlock staging = dkMemBlockCreate(&memblock_maker);
 
     dkMemBlockMakerDefaults(&memblock_maker, device, DK_MEMBLOCK_ALIGNMENT);
-    memblock_maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+    memblock_maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached;
     overlay_ubo_memblock = dkMemBlockCreate(&memblock_maker);
 
     if (overlay_atlas_memblock == nullptr || staging == nullptr || overlay_ubo_memblock == nullptr) {
@@ -587,6 +587,20 @@ void RendererDeko3D::UploadScreen(FrameContext& frame, ScreenTexture& screen,
         for (u32 y = 0; y < height; ++y) {
             DecodeRow(framebuffer.color_format, fb_data + y * framebuffer.stride,
                       staging + y * dst_pitch, width);
+        }
+        // What the screen shows, now and then: the guest framebuffer's format and the centre
+        // pixel, raw and decoded (tells a wrong render from a wrong decode).
+        static u32 s_sample_count = 0;
+        if ((s_sample_count++ % 600) < 2) {
+            const u32 bpp = Pica::BytesPerPixel(framebuffer.color_format);
+            const u8* raw = fb_data + (height / 2) * framebuffer.stride + (width / 2) * bpp;
+            const u8* dec = staging + (height / 2) * dst_pitch + (width / 2) * 4;
+            LOG_INFO(Render,
+                     "deko3d screen {:#x}: fmt {} {}x{} stride {} raw {:02x} {:02x} {:02x} {:02x} "
+                     "-> rgba {} {} {} {}",
+                     framebuffer_addr, static_cast<u32>(framebuffer.color_format.Value()), width,
+                     height, static_cast<u32>(framebuffer.stride), raw[0], raw[1], raw[2],
+                     bpp > 3 ? raw[3] : 0, dec[0], dec[1], dec[2], dec[3]);
         }
     }
 

@@ -683,6 +683,7 @@ int main(int argc, char* argv[]) {
 
     // Resolve SD-card dirs and create folders/files if not present
     const int launch_count = SwitchFrontend::Bootstrap();
+    SwitchFrontend::LogInstantlyUntilGameRuns();
     SWITCH2_BOOT_MARK("03 bootstrap done");
     std::printf("FS & logging up (launch #%d). Logs are located at sdmc:/switch/toronja/log/\n",
                 launch_count);

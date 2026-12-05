@@ -127,6 +127,8 @@ void ApplyPerGameConfig(std::uint64_t program_id);
 
 /// A ROM's title ID and title, without starting it (emulation.cpp). False when it can't be read.
 bool ReadRomInfo(const std::string& path, std::uint64_t& program_id, std::string& title);
+// Every log line straight to the card until a game runs (a freeze in the menu keeps its log).
+void LogInstantlyUntilGameRuns();
 
 /// Whether the launch screen shows before this game (launch_screen.cpp), kept in
 /// config/launch/<title id>.txt.
