@@ -1330,6 +1330,7 @@ private:
             }
             if (down & HidNpadButton_A) {
                 shelf_forward = true; // Brought forward first; A again starts it.
+                PressedCase();
             }
             if (down & HidNpadButton_X) {
                 shelf_back = !shelf_back;
@@ -1507,11 +1508,18 @@ private:
             }
             return;
         }
+        const auto press_button = [&](int cx, int cy) {
+            Pressed(cx - l.button_radius, cy - l.button_radius, cx + l.button_radius,
+                    cy + l.button_radius);
+        };
         if (within(l.link_cx, l.link_cy, l.button_radius)) {
+            press_button(l.link_cx, l.link_cy);
             OpenLink();
         } else if (within(l.options_cx, l.options_cy, l.button_radius)) {
+            press_button(l.options_cx, l.options_cy);
             OpenOptions();
         } else if (within(l.exit_cx, l.exit_cy, l.button_radius)) {
+            press_button(l.exit_cx, l.exit_cy);
             confirm = ConfirmPrompt{"Close Toronja?", {"Returns to the Homebrew Menu."}, "",
                                     "Close", [this] { exit_requested = true; }, {}};
         } else if (count > 0 && within(l.prev_x, l.arrows_y, l.arrow_radius)) {
@@ -1532,8 +1540,50 @@ private:
                 shelf_back = false;
             } else {
                 shelf_forward = true; // A second tap starts it.
+                PressedCase();
             }
         }
+    }
+
+    // nx2-flow's "pressed" ring: what was pressed gets an accent outline that widens and
+    // fades in a little over a quarter of a second, over a soft flash.
+    float press_at = -10.0f;
+    int press_x0 = 0, press_y0 = 0, press_x1 = 0, press_y1 = 0;
+
+    void Pressed(int x0, int y0, int x1, int y1) {
+        press_at = UiTime();
+        press_x0 = x0;
+        press_y0 = y0;
+        press_x1 = x1;
+        press_y1 = y1;
+    }
+
+    // The selected case, roughly where the shelf draws it.
+    void PressedCase() {
+        const HomeLayout& l = home_layout;
+        const int half_w = l.shelf_h * 35 / 100;
+        const int cx = l.shelf_x + l.shelf_w / 2;
+        Pressed(cx - half_w, l.shelf_y + l.shelf_h / 10, cx + half_w, l.shelf_y + l.shelf_h * 8 / 10);
+    }
+
+    void DrawPressed(Canvas& c) {
+        const float t = (UiTime() - press_at) / 0.28f;
+        if (t < 0.0f || t >= 1.0f) {
+            return;
+        }
+        const int grow = static_cast<int>(3.0f + 8.0f * t), w = 4;
+        const u32 color = WithAlpha(kColAccent, static_cast<u8>(230.0f * (1.0f - t)));
+        const int x0 = press_x0 - grow, y0 = press_y0 - grow;
+        const int x1 = press_x1 + grow, y1 = press_y1 + grow;
+        const int r = std::min(18, std::min(x1 - x0, y1 - y0) / 2);
+        if (t < 0.5f) {
+            const u32 fill = WithAlpha(kColAccent, static_cast<u8>(70.0f * (1.0f - 2.0f * t)));
+            c.FillRoundRect(press_x0, press_y0, press_x1 - press_x0, press_y1 - press_y0, r, fill);
+        }
+        c.FillRoundRect(x0, y0, x1 - x0, w, 2, color);
+        c.FillRoundRect(x0, y1 - w, x1 - x0, w, 2, color);
+        c.FillRoundRect(x0, y0 + r * 3 / 10, w, y1 - y0 - r * 6 / 10, 2, color);
+        c.FillRoundRect(x1 - w, y0 + r * 3 / 10, w, y1 - y0 - r * 6 / 10, 2, color);
     }
 
     // The shelf goes round without end (nx2-flow's endless shelf): past the last game the
@@ -1811,6 +1861,7 @@ private:
         view.show_title = IsShelfTitleShown();
         view.bar_style = GetShelfBarStyle();
         home_layout = DrawHome(c, g_font, view, get);
+        DrawPressed(c);
         if (banner != nullptr && shelf_zoom > 0.02f) {
             DrawBannerPanel(c, *banner, shelf_zoom);
         }

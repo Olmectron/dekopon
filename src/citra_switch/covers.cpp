@@ -457,7 +457,9 @@ std::shared_ptr<const CoverArt> GetCover(const std::string& game_code, std::uint
     --budget;
     if (!s_loader_started) {
         s_loader_started = true;
-        std::thread(LoaderThread).detach();
+        // Never detached: libnx's threads can't be, and std::thread::detach throws (and
+        // aborts) there. Never destroyed either, so ending the program doesn't join it.
+        new std::thread(LoaderThread);
     }
     s_load_pending.insert(key);
     {
