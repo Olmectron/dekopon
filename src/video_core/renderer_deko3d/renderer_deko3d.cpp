@@ -118,6 +118,12 @@ void RendererDeko3D::InitDeko3D(void* window_handle) {
 
     DkDeviceMaker device_maker;
     dkDeviceMakerDefaults(&device_maker);
+    // GL's conventions, as the rasterizer's shaders (generated for GL: has_minus_one_to_one_range),
+    // viewports, scissors and surfaces (row 0 at the bottom) assume them, and as 3ds-nx's dkgl makes
+    // its device: clip z -1..1, and clip y -1 is an image's row 0. deko3d turns the winding round
+    // and has the display flip what it is given, so the window stays right side up. deko3d's
+    // defaults (0..1, upper left) drew every render-to-texture upside down and broke depth.
+    device_maker.flags = DkDeviceFlags_DepthMinusOneToOne | DkDeviceFlags_OriginLowerLeft;
     // deko3d's own errors (bad arguments, a queue in error state after a GPU fault) to the log.
     device_maker.cbDebug = [](void*, const char* context, DkResult result, const char* message) {
         LOG_ERROR(Render, "deko3d: {} ({}): {}", context ? context : "?", static_cast<int>(result),
