@@ -481,6 +481,11 @@ bool BootRom(const std::string& rom_arg) {
     if (app_loader) {
         app_loader->ReadProgramId(settings_program_id);
     }
+    if (settings_program_id == 0) {
+        std::string unused_title;
+        ReadRomInfo(path, settings_program_id, unused_title);
+    }
+    LOG_INFO(Frontend, "Per-game settings: title {:016X}", settings_program_id);
     ApplyPerGameConfig(settings_program_id);
 
     // The layout last in use comes back, whatever game it was chosen in.

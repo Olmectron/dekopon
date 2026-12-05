@@ -670,6 +670,7 @@ void ApplyPerGameConfig(std::uint64_t program_id) {
     std::string ini_buffer;
     FileUtil::ReadFileToString(true, PerGameConfigPath(program_id), ini_buffer);
     if (ini_buffer.empty()) {
+        LOG_INFO(Config, "No setting overrides for title {:016X}", program_id);
         return;
     }
     INIReader ini{ini_buffer.c_str(), ini_buffer.size()};
@@ -690,6 +691,7 @@ void ApplyPerGameConfig(std::uint64_t program_id) {
         }
         entry.set_global(false);
         entry.load(raw);
+        LOG_INFO(Config, "  {}.{} = {} (now {})", entry.group, entry.id, raw, entry.save());
         ++applied;
     }
     LOG_INFO(Config, "Applied {} setting override(s) for title {:016X}", applied, program_id);

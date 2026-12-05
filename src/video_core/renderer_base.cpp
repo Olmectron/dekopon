@@ -19,8 +19,10 @@ RendererBase::~RendererBase() = default;
 
 u32 RendererBase::GetResolutionScaleFactor() {
     const auto graphics_api = Settings::GetWorkingGraphicsAPI();
-    if (graphics_api == Settings::GraphicsAPI::Software) {
-        // Software renderer always render at native resolution
+    if (graphics_api == Settings::GraphicsAPI::Software ||
+        graphics_api == Settings::GraphicsAPI::Deko3D) {
+        // Software renderer always render at native resolution. So does deko3d for now: it shows
+        // the guest's LCD framebuffer, read back at 1x, so a scaled surface only costs time.
         return 1;
     }
 
