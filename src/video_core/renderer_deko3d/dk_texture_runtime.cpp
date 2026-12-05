@@ -299,6 +299,12 @@ void TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
                                 color.a());
     } else {
         dkCmdBufBindRenderTarget(cmdbuf, nullptr, &view);
+        static u32 depth_clears = 0;
+        if (depth_clears++ % 300 < 3) {
+            LOG_INFO(Render, "deko3d trace: depth clear #{} to {} stencil {} rect {}x{} at {},{}",
+                     depth_clears, clear.value.depth, clear.value.stencil, rect.GetWidth(),
+                     rect.GetHeight(), rect.left, rect.bottom);
+        }
         dkCmdBufClearDepthStencil(cmdbuf, true, clear.value.depth, 0xFF, clear.value.stencil);
     }
     TransferSubmit();

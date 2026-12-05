@@ -34,6 +34,46 @@ int s_trace_draws = 60;
 constexpr u32 TraceEveryFrames = 600;
 u32 s_trace_frame = 0;
 u64 s_stat_draws = 0, s_stat_depth_draws = 0, s_stat_flushes = 0, s_stat_uber = 0;
+
+// GPU counters around each traced draw: how many triangles reach the clipper and leave it, how many
+// fragments are shaded and how many pass the depth/stencil test. Read when the list has run.
+constexpr std::array<DkCounter, 4> TraceCounters = {
+    DkCounter_ClipperInputPrimitives, DkCounter_ClipperOutputPrimitives,
+    DkCounter_FragmentShaderInvocations, DkCounter_SamplesPassed};
+constexpr u32 MaxTraceReports = 64;
+constexpr u32 ReportBytes = 16;
+DkMemBlock s_report_block = nullptr;
+u32 s_report_count = 0;
+std::array<u32, MaxTraceReports> s_report_draw{};
+u32 s_trace_draw_id = 0;
+
+void ReportTraceCounters(DkCmdBuf cb, u32 report, bool after) {
+    const DkGpuAddr base = dkMemBlockGetGpuAddr(s_report_block) +
+                           (report * 2 + (after ? 1 : 0)) * TraceCounters.size() * ReportBytes;
+    for (u32 i = 0; i < TraceCounters.size(); ++i) {
+        dkCmdBufReportCounter(cb, TraceCounters[i], base + i * ReportBytes);
+    }
+}
+
+void LogTraceCounters() {
+    if (s_report_count == 0) {
+        return;
+    }
+    const auto* data = static_cast<const u8*>(dkMemBlockGetCpuAddr(s_report_block));
+    for (u32 r = 0; r < s_report_count; ++r) {
+        std::array<u64, TraceCounters.size()> delta{};
+        for (u32 i = 0; i < TraceCounters.size(); ++i) {
+            u64 before = 0, after = 0;
+            std::memcpy(&before, data + ((r * 2) * TraceCounters.size() + i) * ReportBytes, 8);
+            std::memcpy(&after, data + ((r * 2 + 1) * TraceCounters.size() + i) * ReportBytes, 8);
+            delta[i] = after - before;
+        }
+        LOG_INFO(Render,
+                 "deko3d trace: draw #{} gpu: clip in {} out {}, fragments {}, passed depth {}",
+                 s_report_draw[r], delta[0], delta[1], delta[2], delta[3]);
+    }
+    s_report_count = 0;
+}
 } // namespace
 
 namespace {
@@ -130,6 +170,15 @@ RasterizerDeko3D::RasterizerDeko3D(Memory::MemorySystem& memory, Pica::PicaCore&
     for (StreamBuffer* buffer :
          {&stream_buffer, &uniform_buffer, &texture_buffer, &texture_lf_buffer}) {
         buffer->owner = this;
+    }
+
+    if (s_report_block == nullptr) {
+        DkMemBlockMaker report_maker;
+        dkMemBlockMakerDefaults(&report_maker, device,
+                                AlignUp(MaxTraceReports * 2 * TraceCounters.size() * ReportBytes,
+                                        static_cast<u32>(DK_MEMBLOCK_ALIGNMENT)));
+        report_maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+        s_report_block = dkMemBlockCreate(&report_maker);
     }
 
     descriptor_stride =
@@ -353,6 +402,7 @@ void RasterizerDeko3D::FlushPending() {
     dkQueueWaitIdle(queue);
     pending_draws = 0;
     descriptor_slot = 0;
+    LogTraceCounters();
 }
 
 void RasterizerDeko3D::SyncFixedState() {
@@ -502,7 +552,8 @@ void RasterizerDeko3D::SyncAndUploadLUTs() {
                                      sizeof(Common::Vec4f) * 256 +     // proctex
                                      sizeof(Common::Vec4f) * 256;      // proctex diff
 
-    if (!pica.proctex.lut_dirty) {
+    // Any of the five tables: noise, colour map and alpha map change on their own.
+    if (!pica.proctex.table_dirty) {
         return;
     }
 
@@ -895,13 +946,30 @@ void RasterizerDeko3D::Draw(bool accelerate, bool is_indexed) {
                  Pica::f24::FromRaw(regs.rasterizer.viewport_depth_range).ToFloat32(),
                  Pica::f24::FromRaw(regs.rasterizer.viewport_depth_near_plane).ToFloat32());
     }
+    s32 trace_report = -1;
     if (s_trace_draws > 0) {
         --s_trace_draws;
+        const u32 draw_id = s_trace_draw_id++;
+        if (s_report_block != nullptr && s_report_count < MaxTraceReports) {
+            trace_report = static_cast<s32>(s_report_count++);
+            s_report_draw[trace_report] = draw_id;
+        }
+        if (!accelerate && !vertex_batch.empty()) {
+            const auto& p = vertex_batch[0].position;
+            LOG_INFO(Render, "deko3d trace:   first vertex {} {} {} {} color a {}", p.x, p.y, p.z,
+                     p.w, vertex_batch[0].color.w);
+        }
+        const auto& om = regs.framebuffer.output_merger;
+        LOG_INFO(Render,
+                 "deko3d trace:   cull {} color mask {:x} blend {} alpha test {} func {} ref {}",
+                 static_cast<u32>(regs.rasterizer.cull_mode.Value()), color_mask,
+                 om.alphablend_enable.Value(), om.alpha_test.enable.Value(),
+                 static_cast<u32>(om.alpha_test.func.Value()), om.alpha_test.ref.Value());
         const auto& fb_regs = regs.framebuffer.framebuffer;
         LOG_INFO(Render,
-                 "deko3d trace: draw accel={} indexed={} uber={} color={} (fmt {}) {}x{} at {:#x} "
-                 "depth={} vtx={} index_min={}",
-                 accelerate, is_indexed, use_uber, has_color,
+                 "deko3d trace: draw #{} accel={} indexed={} uber={} color={} (fmt {}) {}x{} at "
+                 "{:#x} depth={} vtx={} index_min={}",
+                 draw_id, accelerate, is_indexed, use_uber, has_color,
                  static_cast<u32>(fb_regs.color_format.Value()), fb_regs.GetWidth(),
                  fb_regs.GetHeight(), fb_regs.GetColorBufferPhysicalAddress(), has_depth,
                  accelerate ? regs.pipeline.num_vertices : static_cast<u32>(vertex_batch.size()),
@@ -1030,6 +1098,9 @@ void RasterizerDeko3D::Draw(bool accelerate, bool is_indexed) {
     };
     dkCmdBufBindTextures(cb, DkStage_Fragment, 0, handles.data(), handles.size());
 
+    if (trace_report >= 0) {
+        ReportTraceCounters(cb, static_cast<u32>(trace_report), false);
+    }
     if (accelerate) {
         // The arrays were copied from vertex vs_input_index_min on. An indexed draw reads them with the
         // guest's own indices, so each array's address moves back by that many vertices instead of
@@ -1069,6 +1140,9 @@ void RasterizerDeko3D::Draw(bool accelerate, bool is_indexed) {
         dkCmdBufBindVtxBufferState(cb, &buffer_state, 1);
         dkCmdBufBindVtxBuffer(cb, 0, vertex_addr, vertex_bytes);
         dkCmdBufDraw(cb, DkPrimitive_Triangles, vertex_count, 1, 0, 0);
+    }
+    if (trace_report >= 0) {
+        ReportTraceCounters(cb, static_cast<u32>(trace_report), true);
     }
     SubmitCmd();
 }
