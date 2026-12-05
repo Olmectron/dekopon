@@ -52,6 +52,11 @@ public:
     void FlushAndInvalidateRegion(PAddr addr, u32 size) override;
     void ClearAll(bool flush) override;
 
+    /// Sends the draws recorded since the last time to the GPU and waits for them. Draws are
+    /// recorded into one command list and go together, as 3ds-nx's dkgl sends them, instead of
+    /// one submission and one wait per draw.
+    void FlushPending();
+
 private:
     /// A CPU-visible ring buffer handed out in aligned slices via Map/Commit.
     struct StreamBuffer {
@@ -61,6 +66,7 @@ private:
         u32 size = 0;
         u32 head = 0;
         u32 last_map = 0;
+        RasterizerDeko3D* owner = nullptr; ///< Flushed before the buffer starts over.
 
         void Create(DkDevice device, u32 bytes);
         void Destroy();
@@ -115,6 +121,8 @@ private:
 
     DkMemBlock cmdbuf_memblock = nullptr;
     DkCmdBuf cmdbuf = nullptr;
+    bool cmd_open = false;  ///< Draws are recorded in cmdbuf and not yet sent.
+    u32 pending_draws = 0;
 
     DkMemBlock code_memblock = nullptr;
     DkShader uber_vsh{};
@@ -159,8 +167,15 @@ private:
     DkMemBlock descriptor_memblock = nullptr;
     DkGpuAddr image_descriptor_set = 0;
     DkGpuAddr sampler_descriptor_set = 0;
+    // The descriptors are written here, in ordinary memory, and each draw copies them into a slot of
+    // its own in descriptor_memblock: draws waiting in the command list keep the textures they had.
+    std::vector<u8> descriptor_staging;
     DkImageDescriptor* image_descriptors = nullptr;
     DkSamplerDescriptor* sampler_descriptors = nullptr;
+    u8* descriptor_ring = nullptr;
+    u32 descriptor_stride = 0;
+    u32 descriptor_slot = 0;
+    static constexpr u32 DescriptorSlots = 1024;
 
     MemoryAllocation null_2d_alloc;
     MemoryAllocation null_cube_alloc;

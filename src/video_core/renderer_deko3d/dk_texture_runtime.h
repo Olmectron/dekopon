@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -52,6 +53,17 @@ public:
 
     /// Returns the removal threshold ticks for the garbage collector.
     u32 RemoveThreshold();
+
+    /// What sends the rasterizer's recorded draws to the GPU: a transfer is submitted at once, so the
+    /// draws recorded before it go first, and an image isn't freed under a draw that uses it.
+    void SetPendingFlush(std::function<void()> flush) {
+        flush_pending = std::move(flush);
+    }
+    void FlushPending() {
+        if (flush_pending) {
+            flush_pending();
+        }
+    }
 
     /// Submits and waits for any pending GPU work.
     void Finish();
@@ -122,6 +134,7 @@ private:
     void CreateStaging(StagingBuffer& buffer, u32 size);
     void EnsureStaging(StagingBuffer& buffer, u32 size);
 
+    std::function<void()> flush_pending;
     DkDevice device;
     DkQueue queue;
 

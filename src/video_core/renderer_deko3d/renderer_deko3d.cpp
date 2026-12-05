@@ -744,6 +744,8 @@ void RendererDeko3D::SwapBuffers() {
     UpdateDisplayMode();
 
     if (rasterizer) {
+        // The frame's draws are still in the rasterizer's list: they go before the screens are read.
+        rasterizer->FlushPending();
         rasterizer->TickFrame();
     }
 

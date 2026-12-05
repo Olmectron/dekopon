@@ -30,6 +30,10 @@ namespace Deko3D {
 namespace {
 // The first draws of a run, logged in detail (what is drawn, into what, with which textures).
 int s_trace_draws = 60;
+// Every TraceEveryFrames frames the draws of one frame are traced again, with counts since the last.
+constexpr u32 TraceEveryFrames = 600;
+u32 s_trace_frame = 0;
+u64 s_stat_draws = 0, s_stat_depth_draws = 0, s_stat_flushes = 0, s_stat_uber = 0;
 } // namespace
 
 namespace {
@@ -83,6 +87,10 @@ u8* RasterizerDeko3D::StreamBuffer::Map(u32 bytes, u32 alignment, u32& out_offse
     head = AlignUp(head, alignment);
     bool wrapped = false;
     if (head + bytes > size) {
+        // What the recorded draws read from the start of the buffer has to have been read.
+        if (owner != nullptr) {
+            owner->FlushPending();
+        }
         head = 0;
         wrapped = true;
     }
@@ -119,21 +127,29 @@ RasterizerDeko3D::RasterizerDeko3D(Memory::MemorySystem& memory, Pica::PicaCore&
     uniform_buffer.Create(device, UniformBufferSize);
     texture_buffer.Create(device, TextureBufferSize);
     texture_lf_buffer.Create(device, TextureBufferSize);
+    for (StreamBuffer* buffer :
+         {&stream_buffer, &uniform_buffer, &texture_buffer, &texture_lf_buffer}) {
+        buffer->owner = this;
+    }
 
-    const u32 descriptor_size =
+    descriptor_stride =
         AlignUp(NumImageDescriptors * static_cast<u32>(sizeof(DkImageDescriptor)) +
                     NumSamplerDescriptors * static_cast<u32>(sizeof(DkSamplerDescriptor)),
-                DK_MEMBLOCK_ALIGNMENT);
+                DK_IMAGE_DESCRIPTOR_ALIGNMENT);
+    const u32 descriptor_size = AlignUp(descriptor_stride * DescriptorSlots, DK_MEMBLOCK_ALIGNMENT);
     dkMemBlockMakerDefaults(&maker, device, descriptor_size);
     maker.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached;
     descriptor_memblock = dkMemBlockCreate(&maker);
-    auto* const descriptor_base = static_cast<u8*>(dkMemBlockGetCpuAddr(descriptor_memblock));
-    image_descriptors = reinterpret_cast<DkImageDescriptor*>(descriptor_base);
+    descriptor_ring = static_cast<u8*>(dkMemBlockGetCpuAddr(descriptor_memblock));
+    descriptor_staging.assign(descriptor_stride, 0);
+    image_descriptors = reinterpret_cast<DkImageDescriptor*>(descriptor_staging.data());
     sampler_descriptors = reinterpret_cast<DkSamplerDescriptor*>(
-        descriptor_base + NumImageDescriptors * sizeof(DkImageDescriptor));
+        descriptor_staging.data() + NumImageDescriptors * sizeof(DkImageDescriptor));
     image_descriptor_set = dkMemBlockGetGpuAddr(descriptor_memblock);
     sampler_descriptor_set =
         image_descriptor_set + NumImageDescriptors * sizeof(DkImageDescriptor);
+
+    runtime.SetPendingFlush([this] { FlushPending(); });
 
     fs_profile = Pica::Shader::Profile{
         .has_separable_shaders = true,
@@ -149,6 +165,8 @@ RasterizerDeko3D::RasterizerDeko3D(Memory::MemorySystem& memory, Pica::PicaCore&
 }
 
 RasterizerDeko3D::~RasterizerDeko3D() {
+    FlushPending();
+    runtime.SetPendingFlush(nullptr);
     if (queue != nullptr) {
         dkQueueWaitIdle(queue);
     }
@@ -295,17 +313,46 @@ void RasterizerDeko3D::SetupStaticDescriptors() {
 
 void RasterizerDeko3D::TickFrame() {
     res_cache.TickFrame();
+    if (++s_trace_frame % TraceEveryFrames == 0) {
+        LOG_INFO(Render,
+                 "deko3d stats over {} frames: {} draws ({} with depth, {} uber), {} list sends",
+                 TraceEveryFrames, s_stat_draws, s_stat_depth_draws, s_stat_uber, s_stat_flushes);
+        s_stat_draws = s_stat_depth_draws = s_stat_flushes = s_stat_uber = 0;
+        s_trace_draws = 40;
+    }
 }
 
 DkCmdBuf RasterizerDeko3D::BeginCmd() {
-    dkCmdBufClear(cmdbuf);
-    dkCmdBufAddMemory(cmdbuf, cmdbuf_memblock, 0, CmdBufSize);
+    if (!cmd_open) {
+        dkCmdBufClear(cmdbuf);
+        dkCmdBufAddMemory(cmdbuf, cmdbuf_memblock, 0, CmdBufSize);
+        cmd_open = true;
+    }
     return cmdbuf;
 }
 
+// The end of a draw: it stays in the list with the others. A list is sent when something has to see
+// what the draws did (a copy, a read-back, the picture on the screen), when a buffer starts over,
+// and every MaxPendingDraws draws, which keeps the list well inside its memory.
 void RasterizerDeko3D::SubmitCmd() {
+    constexpr u32 MaxPendingDraws = 128;
+    if (++pending_draws >= MaxPendingDraws || descriptor_slot >= DescriptorSlots) {
+        FlushPending();
+    }
+}
+
+void RasterizerDeko3D::FlushPending() {
+    if (!cmd_open) {
+        return;
+    }
+    cmd_open = false;
+    ++s_stat_flushes;
+    // The draws' pixels out of the render caches before anything copies or samples them.
+    dkCmdBufBarrier(cmdbuf, DkBarrier_Fragments, 0);
     dkQueueSubmitCommands(queue, dkCmdBufFinishList(cmdbuf));
     dkQueueWaitIdle(queue);
+    pending_draws = 0;
+    descriptor_slot = 0;
 }
 
 void RasterizerDeko3D::SyncFixedState() {
@@ -834,6 +881,20 @@ void RasterizerDeko3D::Draw(bool accelerate, bool is_indexed) {
     // A specialised fragment shader for this PICA state.
     const DkShader* fsh = GetFragmentShader();
     const bool use_uber = fsh == nullptr;
+    ++s_stat_draws;
+    s_stat_depth_draws += has_depth ? 1 : 0;
+    s_stat_uber += use_uber ? 1 : 0;
+    if (s_trace_draws > 0 && has_depth) {
+        const auto& om = regs.framebuffer.output_merger;
+        LOG_INFO(Render,
+                 "deko3d trace:   depth test={} func={} write={} fmt {} map={} scale {} offset {}",
+                 om.depth_test_enable.Value(), static_cast<u32>(om.depth_test_func.Value()),
+                 om.depth_write_enable.Value(),
+                 static_cast<u32>(regs.framebuffer.framebuffer.depth_format.Value()),
+                 static_cast<u32>(regs.rasterizer.depthmap_enable.Value()),
+                 Pica::f24::FromRaw(regs.rasterizer.viewport_depth_range).ToFloat32(),
+                 Pica::f24::FromRaw(regs.rasterizer.viewport_depth_near_plane).ToFloat32());
+    }
     if (s_trace_draws > 0) {
         --s_trace_draws;
         const auto& fb_regs = regs.framebuffer.framebuffer;
@@ -889,8 +950,13 @@ void RasterizerDeko3D::Draw(bool accelerate, bool is_indexed) {
         vertex_addr = stream_buffer.gpu_addr + vertex_offset;
     }
 
-    // Record
+    // Record. This draw's textures go into a descriptor slot of its own (see descriptor_staging).
+    if (descriptor_slot >= DescriptorSlots) {
+        FlushPending();
+    }
     DkCmdBuf cb = BeginCmd();
+    const u32 slot_offset = descriptor_slot++ * descriptor_stride;
+    std::memcpy(descriptor_ring + slot_offset, descriptor_staging.data(), descriptor_stride);
 
     DkImageView color_view;
     DkImageView depth_view;
@@ -950,8 +1016,9 @@ void RasterizerDeko3D::Draw(bool accelerate, bool is_indexed) {
     dkCmdBufBindUniformBuffer(cb, DkStage_Fragment, 2, fs_data_addr,
                               AlignUp(sizeof(fs_data), DK_UNIFORM_BUF_ALIGNMENT));
 
-    dkCmdBufBindImageDescriptorSet(cb, image_descriptor_set, NumImageDescriptors);
-    dkCmdBufBindSamplerDescriptorSet(cb, sampler_descriptor_set, NumSamplerDescriptors);
+    dkCmdBufBindImageDescriptorSet(cb, image_descriptor_set + slot_offset, NumImageDescriptors);
+    dkCmdBufBindSamplerDescriptorSet(cb, sampler_descriptor_set + slot_offset,
+                                     NumSamplerDescriptors);
     const std::array<DkResHandle, NumImageDescriptors> handles = {
         dkMakeTextureHandle(0, 0),
         dkMakeTextureHandle(1, 1),
@@ -1003,9 +1070,6 @@ void RasterizerDeko3D::Draw(bool accelerate, bool is_indexed) {
         dkCmdBufBindVtxBuffer(cb, 0, vertex_addr, vertex_bytes);
         dkCmdBufDraw(cb, DkPrimitive_Triangles, vertex_count, 1, 0, 0);
     }
-    // The draw's pixels out of the render caches before anything copies or samples them.
-    dkCmdBufBarrier(cb, DkBarrier_Fragments, 0);
-
     SubmitCmd();
 }
 

@@ -187,6 +187,7 @@ void TextureRuntime::EnsureStaging(StagingBuffer& buffer, u32 size) {
 }
 
 DkCmdBuf TextureRuntime::TransferBegin() {
+    FlushPending();
     dkCmdBufClear(transfer_cmdbuf);
     dkCmdBufAddMemory(transfer_cmdbuf, cmdbuf_memblock, 0, TransferCmdBufSize);
     // As 3ds-nx's dkgl does before a copy, a blit or a read-back: what was drawn has left the
@@ -399,7 +400,11 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
     Alloc(image, allocation, mat->width, mat->height, levels);
 }
 
-Surface::~Surface() = default;
+Surface::~Surface() {
+    if (runtime != nullptr && image) {
+        runtime->FlushPending();
+    }
+}
 
 void Surface::Alloc(std::unique_ptr<DkImage>& out_image, MemoryAllocation& out_alloc, u32 width_,
                     u32 height_, u32 levels_) {
