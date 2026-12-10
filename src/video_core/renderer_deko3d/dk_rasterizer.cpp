@@ -869,10 +869,8 @@ bool RasterizerDeko3D::AccelerateDrawBatch(bool is_indexed) {
         ++s_soft_gs;
         return false;
     }
-    if (regs.pipeline.triangle_topology == Pica::PipelineRegs::TriangleTopology::Shader) {
-        ++s_soft_topology;
-        return false;
-    }
+    // The "shader" topology without a geometry shader is a plain triangle list (Grezzo's Zelda games
+    // draw all their 3D with it), as the OpenGL and Vulkan rasterizers take it.
     accel_topology = PicaToDk::PrimitiveTopology(regs.pipeline.triangle_topology);
 
     vertex_info = AnalyzeVertexArray(is_indexed, 1);
