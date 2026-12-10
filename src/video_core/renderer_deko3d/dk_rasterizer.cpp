@@ -34,6 +34,9 @@ int s_trace_draws = 60;
 constexpr u32 TraceEveryFrames = 600;
 u32 s_trace_frame = 0;
 u64 s_stat_draws = 0, s_stat_depth_draws = 0, s_stat_flushes = 0, s_stat_uber = 0;
+// Why a batch went to the CPU vertex path instead: geometry shader, shader topology, no vertex
+// shader (the program could not be turned into GLSL, or uam rejected it), vertex data not mapped.
+u64 s_soft_gs = 0, s_soft_topology = 0, s_soft_no_vs = 0, s_soft_vertex_data = 0;
 
 // GPU counters around each traced draw: how many triangles reach the clipper and leave it, how many
 // fragments are shaded and how many pass the depth/stencil test. Read when the list has run.
@@ -364,9 +367,13 @@ void RasterizerDeko3D::TickFrame() {
     res_cache.TickFrame();
     if (++s_trace_frame % TraceEveryFrames == 0) {
         LOG_INFO(Render,
-                 "deko3d stats over {} frames: {} draws ({} with depth, {} uber), {} list sends",
-                 TraceEveryFrames, s_stat_draws, s_stat_depth_draws, s_stat_uber, s_stat_flushes);
+                 "deko3d stats over {} frames: {} draws ({} with depth, {} uber), {} list sends; "
+                 "CPU vertex batches: {} geometry shader, {} shader topology, {} no vertex shader, "
+                 "{} vertex data",
+                 TraceEveryFrames, s_stat_draws, s_stat_depth_draws, s_stat_uber, s_stat_flushes,
+                 s_soft_gs, s_soft_topology, s_soft_no_vs, s_soft_vertex_data);
         s_stat_draws = s_stat_depth_draws = s_stat_flushes = s_stat_uber = 0;
+        s_soft_gs = s_soft_topology = s_soft_no_vs = s_soft_vertex_data = 0;
         s_trace_draws = 40;
     }
 }
@@ -375,6 +382,11 @@ DkCmdBuf RasterizerDeko3D::BeginCmd() {
     if (!cmd_open) {
         dkCmdBufClear(cmdbuf);
         dkCmdBufAddMemory(cmdbuf, cmdbuf_memblock, 0, CmdBufSize);
+        // The GPU's shader cache also keeps uniform buffer data. The uniform ring is written again
+        // after it wraps, so what the cache kept is dropped at each list's start (as 3ds-nx's dkgl
+        // does; without it the console froze there with shaders loaded mid-game).
+        dkCmdBufBarrier(cmdbuf, DkBarrier_None,
+                        DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors);
         cmd_open = true;
     }
     return cmdbuf;
@@ -698,6 +710,7 @@ const DkShader* RasterizerDeko3D::GetVertexShader() {
 
     DkShader shader{};
     if (body.empty()) {
+        LOG_WARNING(Render, "deko3d: vertex program {:016x} has no GLSL (decompiler gave up)", hash);
         vertex_shaders.emplace(hash, std::nullopt);
         return nullptr;
     }
@@ -849,10 +862,15 @@ void RasterizerDeko3D::SetupIndexArray() {
 }
 
 bool RasterizerDeko3D::AccelerateDrawBatch(bool is_indexed) {
-    if (!shaders_ok || regs.pipeline.use_gs != Pica::PipelineRegs::UseGS::No) {
+    if (!shaders_ok) {
+        return false;
+    }
+    if (regs.pipeline.use_gs != Pica::PipelineRegs::UseGS::No) {
+        ++s_soft_gs;
         return false;
     }
     if (regs.pipeline.triangle_topology == Pica::PipelineRegs::TriangleTopology::Shader) {
+        ++s_soft_topology;
         return false;
     }
     accel_topology = PicaToDk::PrimitiveTopology(regs.pipeline.triangle_topology);
@@ -864,9 +882,11 @@ bool RasterizerDeko3D::AccelerateDrawBatch(bool is_indexed) {
 
     accel_vsh = GetVertexShader();
     if (accel_vsh == nullptr) {
+        ++s_soft_no_vs;
         return false;
     }
     if (!SetupVertexArray()) {
+        ++s_soft_vertex_data;
         return false;
     }
     if (is_indexed) {
