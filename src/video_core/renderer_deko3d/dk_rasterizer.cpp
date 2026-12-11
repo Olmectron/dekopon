@@ -36,6 +36,11 @@ u32 s_trace_frame = 0;
 u64 s_stat_draws = 0, s_stat_depth_draws = 0, s_stat_flushes = 0, s_stat_uber = 0;
 // Why a batch went to the CPU vertex path instead: geometry shader, shader topology, no vertex
 // shader (the program could not be turned into GLSL, or uam rejected it), vertex data not mapped.
+u64 s_stat_barriers = 0;
+// The targets of the list's last draw; none at a list's start.
+const DkImage* s_list_color = nullptr;
+const DkImage* s_list_depth = nullptr;
+bool s_list_fresh = true;
 u64 s_soft_gs = 0, s_soft_topology = 0, s_soft_no_vs = 0, s_soft_vertex_data = 0;
 
 // GPU counters around each traced draw: how many triangles reach the clipper and leave it, how many
@@ -367,13 +372,15 @@ void RasterizerDeko3D::TickFrame() {
     res_cache.TickFrame();
     if (++s_trace_frame % TraceEveryFrames == 0) {
         LOG_INFO(Render,
-                 "deko3d stats over {} frames: {} draws ({} with depth, {} uber), {} list sends; "
+                 "deko3d stats over {} frames: {} draws ({} with depth, {} uber), {} list sends, {} "
+                 "barriers; "
                  "CPU vertex batches: {} geometry shader, {} shader topology, {} no vertex shader, "
                  "{} vertex data",
                  TraceEveryFrames, s_stat_draws, s_stat_depth_draws, s_stat_uber, s_stat_flushes,
-                 s_soft_gs, s_soft_topology, s_soft_no_vs, s_soft_vertex_data);
+                 s_stat_barriers, s_soft_gs, s_soft_topology, s_soft_no_vs, s_soft_vertex_data);
         s_stat_draws = s_stat_depth_draws = s_stat_flushes = s_stat_uber = 0;
         s_soft_gs = s_soft_topology = s_soft_no_vs = s_soft_vertex_data = 0;
+        s_stat_barriers = 0;
         s_trace_draws = 40;
     }
 }
@@ -387,6 +394,8 @@ DkCmdBuf RasterizerDeko3D::BeginCmd() {
         // does; without it the console froze there with shaders loaded mid-game).
         dkCmdBufBarrier(cmdbuf, DkBarrier_None,
                         DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors);
+        s_list_color = s_list_depth = nullptr;
+        s_list_fresh = true;
         cmd_open = true;
     }
     return cmdbuf;
@@ -1071,8 +1080,19 @@ void RasterizerDeko3D::Draw(bool accelerate, bool is_indexed) {
     dkCmdBufSetViewports(cb, 0, &viewport, 1);
     dkCmdBufSetScissors(cb, 0, &scissor_rect, 1);
 
-    dkCmdBufBarrier(cb, DkBarrier_Full,
-                    DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
+    // A full barrier (the tiles written out, the texture cache dropped) only when the draws move to
+    // other targets: what was drawn before may be sampled from then on. Draws that stay on the same
+    // targets run together, as 3ds-nx's dkgl leaves them. Each list starts with one too.
+    const DkImage* const color_image = has_color ? framebuffer->Image(SurfaceType::Color) : nullptr;
+    const DkImage* const depth_image = has_depth ? framebuffer->Image(SurfaceType::Depth) : nullptr;
+    if (s_list_fresh || color_image != s_list_color || depth_image != s_list_depth) {
+        s_list_fresh = false;
+        s_list_color = color_image;
+        s_list_depth = depth_image;
+        ++s_stat_barriers;
+        dkCmdBufBarrier(cb, DkBarrier_Full,
+                        DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
+    }
 
     dkCmdBufBindRasterizerState(cb, &rasterizer_state);
     dkCmdBufBindColorState(cb, &color_state);
