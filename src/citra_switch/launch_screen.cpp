@@ -169,7 +169,7 @@ LaunchChoice RunLaunchScreen(PadState& pad, const std::string& rom) {
                        v, 22, r == RowRenderer ? kColAccent : kColText);
         }
         if (sel == RowRenderer) {
-            const char* note = "deko3d: new, native resolution for now. Vulkan: the most tested. "
+            const char* note = "Vulkan: the one that works. deko3d: unfinished, 3D stays black. "
                                "Software: slow, but no GPU driver.";
             font->Draw(canvas, x, top + RowStart * (row_h + gap) + 6, note, 18, kColTextDim);
         }

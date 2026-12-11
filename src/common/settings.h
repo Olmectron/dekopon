@@ -536,9 +536,7 @@ struct Values {
     SwitchableSetting<GraphicsAPI, true> graphics_api{
 #if defined(ANDROID) && defined(ENABLE_VULKAN) // Prefer Vulkan on Android, OpenGL on everything else
         GraphicsAPI::Vulkan,
-#elif defined(__SWITCH__) && defined(ENABLE_DEKO3D) // Switch 1's hybrid build: deko3d first
-        GraphicsAPI::Deko3D,
-#elif defined(__SWITCH__) && defined(ENABLE_VULKAN) // Prefer Vulkan on Switch (2)
+#elif defined(__SWITCH__) && defined(ENABLE_VULKAN) // Vulkan on both Switches; deko3d is opt-in
         GraphicsAPI::Vulkan,
 #elif defined(ENABLE_OPENGL)
         GraphicsAPI::OpenGL,

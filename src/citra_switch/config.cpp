@@ -245,10 +245,12 @@ private:
         s_last_game = Common::StripSpaces(config->Get("Switch", "last_game", ""));
 
 #ifdef ENABLE_DEKO3D
-        // The hybrid build starts on deko3d once, whatever renderer an older config saved
-        // (Vulkan was the only GPU choice before); after that the player's choice stands.
-        if (config->GetInteger("Switch", "hybrid_renderer_default", 0) < 1) {
-            Settings::values.graphics_api = Settings::GraphicsAPI::Deko3D;
+        // The hybrid build made deko3d the renderer once (level 1). Its 3D stayed black and slow on
+        // the console, so a config from then goes back to Vulkan once (level 2); after that the
+        // player's choice stands.
+        if (config->GetInteger("Switch", "hybrid_renderer_default", 0) < 2 &&
+            Settings::values.graphics_api.GetValue() == Settings::GraphicsAPI::Deko3D) {
+            Settings::values.graphics_api = Settings::GraphicsAPI::Vulkan;
         }
 #endif
 
@@ -324,8 +326,8 @@ private:
             out += "# Build that last reached the launcher.\n";
             out += "last_seen_version = " + s_last_seen_version + '\n';
 #ifdef ENABLE_DEKO3D
-            out += "# 1: the hybrid build has made deko3d the renderer once\n";
-            out += "hybrid_renderer_default = 1\n";
+            out += "# 2: a config from when deko3d was the default is back on Vulkan, once\n";
+            out += "hybrid_renderer_default = 2\n";
 #endif
             out += "# Game started last. The library opens with it selected.\n";
             out += "last_game = " + s_last_game + '\n';
