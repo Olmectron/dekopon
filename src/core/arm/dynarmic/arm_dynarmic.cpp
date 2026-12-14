@@ -9,6 +9,7 @@
 #include <dynarmic/interface/optimization_flags.h>
 #include "common/stall_watch.h"
 #include "common/assert.h"
+#include "common/horizon_boost.h"
 #include "common/logging/log.h"
 #include "common/microprofile.h"
 #include "common/zone_profiler.h"
@@ -57,6 +58,9 @@ public:
 
     std::optional<std::uint32_t> MemoryReadCode(VAddr vaddr) override {
         CITRA_PROFILE_COUNT(jit_code_read, 1);
+#ifdef __SWITCH__
+        Common::Horizon::translated_instructions.fetch_add(1, std::memory_order_relaxed);
+#endif
         return memory.Read32OrNullopt(vaddr);
     }
 

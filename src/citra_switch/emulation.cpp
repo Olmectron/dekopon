@@ -11,6 +11,7 @@
 #include <ctime>
 #include <new>
 #include <string>
+#include <optional>
 #include <thread>
 #include <fmt/format.h>
 
@@ -278,6 +279,55 @@ void RestoreInstantLog() {
         s_instant_log_forced = false;
     }
 }
+// Holds CPU boost from boot until the initial burst of compiles dies down.
+class BootBoost {
+public:
+    BootBoost()
+        : scope{std::in_place}, start{Clock::now()}, window_start{start},
+          window_base{Common::Horizon::translated_instructions.load(std::memory_order_relaxed)} {}
+
+    void Update() {
+        if (!scope) {
+            return;
+        }
+        const auto now = Clock::now();
+        if (now - window_start < Window) {
+            return;
+        }
+        const auto total =
+            Common::Horizon::translated_instructions.load(std::memory_order_relaxed);
+        quiet_windows = total - window_base < QuietInstructions ? quiet_windows + 1 : 0;
+        window_start = now;
+        window_base = total;
+        if (quiet_windows >= QuietWindows || now - start >= Limit) {
+            End();
+        }
+    }
+
+    void End() {
+        if (!scope) {
+            return;
+        }
+        scope.reset();
+        LOG_INFO(Frontend, "Boot CPU boost ended after {} ms",
+                 std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start)
+                     .count());
+    }
+
+private:
+    using Clock = std::chrono::steady_clock;
+
+    static constexpr auto Window = std::chrono::milliseconds(500);
+    static constexpr auto Limit = std::chrono::seconds(30);
+    static constexpr std::uint64_t QuietInstructions = 5000;
+    static constexpr int QuietWindows = 4;
+
+    std::optional<Common::Horizon::CpuBoostScope> scope;
+    Clock::time_point start;
+    Clock::time_point window_start;
+    std::uint64_t window_base{};
+    int quiet_windows{};
+};
 
 void EmuThread(std::string path) {
     Common::SetCurrentThreadName("EmuThread");
@@ -297,6 +347,7 @@ void EmuThread(std::string path) {
     window->MakeCurrent();
 
     u64 program_id = 0;
+    std::optional<BootBoost> boot_boost;
     {
         const Common::Horizon::CpuBoostScope boost;
 
@@ -369,6 +420,7 @@ void EmuThread(std::string path) {
                 Core::PerfStats::game_frames_updated = true;
                 system.GPU().SwapBuffers();
             });
+        boot_boost.emplace();
     }
 
     LOG_INFO(Frontend, "Emulation started (program id {:016X})", program_id);
@@ -380,6 +432,7 @@ void EmuThread(std::string path) {
             Core::PerfStats::game_frames_updated = true;
         }
         if (s_paused.load(std::memory_order_relaxed)) {
+            boot_boost->End();
             // The overlay is only drawn as part of a frame present, so the last frame has to keep being presented.
             Core::PerfStats::game_frames_updated = true;
             system.GPU().SwapBuffers();
@@ -389,6 +442,7 @@ void EmuThread(std::string path) {
 
         const Core::System::ResultStatus result = system.RunLoop();
         GameShare::Tick(system);
+        boot_boost->Update();
         ReportSaveStateEvent(system);
         if (result == Core::System::ResultStatus::Success) {
             continue;
