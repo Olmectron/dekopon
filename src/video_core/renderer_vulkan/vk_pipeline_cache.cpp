@@ -994,7 +994,7 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
     // accelerated draw. The caller then runs the vertex shader on the CPU and draws the
     // result with the trivial vertex shader, so the geometry is still drawn (correctly)
     // instead of being dropped until the compile finishes.
-    if (async_shader_compilation && res.has_value() && !(*res).second->IsDone()) {
+    if (async_shader_compilation && res.has_value() && !(*res).second.shader->IsDone()) {
         AsyncStats::software_vertex_draws.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
