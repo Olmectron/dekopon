@@ -1,6 +1,6 @@
 // Copyright 2013 Dolphin Emulator Project / 2014 Citra Emulator Project
 // Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Refer to the misc/licenses/gplv2.txt file included.
 
 #include <string>
 
@@ -8,6 +8,9 @@
 #include "common/logging/log.h"
 #include "common/thread.h"
 #include "common/zone_profiler.h"
+#ifdef __SWITCH__
+#include "common/horizon_profiling.h"
+#endif
 #ifdef __APPLE__
 #include <mach/mach.h>
 #elif defined(_WIN32)
@@ -140,8 +143,8 @@ void SetCurrentThreadName(const char* name) {
         LOG_ERROR(Common, "Failed to set thread name to '{}': {}", truncated, GetLastErrorMsg());
     }
 #elif defined(__SWITCH__)
-    // Not possible and unnecessary on Switch
     (void)name;
+    HorizonProfiling::RegisterCurrentThread(name);
 #else
     pthread_setname_np(pthread_self(), name);
 #endif

@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #pragma once
 
@@ -73,7 +73,7 @@ static_assert(sizeof(PresentUniformData) == 112,
               "PresentUniformData does not structure in shader!");
 
 class RendererVulkan : public VideoCore::RendererBase
-#ifdef ENABLE_LSFG
+#ifdef ENABLE_LSFG_VK
     ,
                        public OverlayRecorder
 #endif
@@ -105,6 +105,7 @@ private:
     void ConfigureRenderPipeline();
     std::array<bool, 3> GetPresentedScreens() const;
     void PrepareRendertarget();
+    void LimitFramesAheadOfGpu() override;
     void RenderScreenshot();
     void RenderScreenshotWithStagingCopy();
     bool TryRenderScreenshotWithHostMemory();
@@ -136,12 +137,14 @@ private:
 
     OverlayDraw PrepareQuickMenu(const Layout::FramebufferLayout& layout, Frame* frame);
 
+    OverlayDraw UploadOverlay(Frame* frame, VideoCore::OverlayGeometry geometry);
+
     bool UploadOverlayVertices(Frame* frame, const std::vector<float>& verts, OverlayDraw& overlay);
     OverlayDraw UploadOverlayMesh(Frame* frame, VideoCore::OverlayMesh mesh);
 
     void RecordOverlay(OverlayDraw overlay);
 
-#ifdef ENABLE_LSFG
+#ifdef ENABLE_LSFG_VK
     void RecordOverlays(vk::CommandBuffer cmdbuf, vk::Buffer vertex_buffer,
                         std::span<const OverlayDraw> overlays) override;
 #endif
@@ -206,6 +209,7 @@ private:
     bool isSecondaryWindow = false;
     bool secondaryWindowEnabled = false;
     bool screenRendered = false;
+    u64 previous_game_frame_tick{};
 };
 
 } // namespace Vulkan

@@ -1,14 +1,14 @@
 // SPDX-FileCopyrightText: Azahar Emulator Project
 // Copyright(c) 2026: PalindromicBreadLoaf(palindromicbreadloaf@tuta.com)
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
 
 #include <array>
-#include <functional>
 #include <memory>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <fmt/format.h>
 #include "common/math_util.h"
 #include "common/vector_math.h"
@@ -17,6 +17,8 @@
 #include "video_core/rasterizer_cache/surface_base.h"
 #include "video_core/renderer_deko3d/dk_common.h"
 #include "video_core/renderer_deko3d/dk_memory.h"
+#include "video_core/renderer_deko3d/dk_scheduler.h"
+#include "video_core/renderer_deko3d/dk_texture_filter.h"
 
 namespace VideoCore {
 struct Material;
@@ -43,6 +45,7 @@ class Surface;
  */
 class TextureRuntime {
     friend class Surface;
+    friend class TextureFilterer;
 
 public:
     explicit TextureRuntime(DkDevice device, DkQueue queue);
@@ -51,31 +54,34 @@ public:
     TextureRuntime(const TextureRuntime&) = delete;
     TextureRuntime& operator=(const TextureRuntime&) = delete;
 
-    /// Returns the removal threshold ticks for the garbage collector.
-    u32 RemoveThreshold();
-
-    /// What sends the rasterizer's recorded draws to the GPU: a transfer is submitted at once, so the
-    /// draws recorded before it go first, and an image isn't freed under a draw that uses it.
-    void SetPendingFlush(std::function<void()> flush) {
-        flush_pending = std::move(flush);
+    [[nodiscard]] Scheduler& GetScheduler() noexcept {
+        return *scheduler;
     }
-    void FlushPending() {
-        if (flush_pending) {
-            flush_pending();
-        }
+
+    u64 GetResourceTick() {
+        return scheduler->CurrentTick();
+    }
+    u64 GetResourceFreeTick() {
+        return scheduler->CompletedTick() + 1;
+    }
+    u64 GetResourceRecycleTick() {
+        return GetResourceFreeTick();
+    }
+
+    bool SupportsCustomFormat(VideoCore::CustomPixelFormat format) const {
+        return GetFormatTuple(format).format != DkImageFormat_None;
     }
 
     /// Submits and waits for any pending GPU work.
     void Finish();
 
-    /// Ticks for the cache's garbage collector. Every draw and transfer here waits for the GPU
-    /// before it returns, so a surface the cache lets go of is never still in use: anything
-    /// sentenced at tick 0 is free at tick 1.
-    u64 GetResourceTick() const {
-        return 0;
+    /// True once since the last call if a transfer, clear or blit was recorded.
+    bool ConsumeTransferDirty() noexcept {
+        return std::exchange(transfer_dirty, false);
     }
-    u64 GetResourceFreeTick() const {
-        return 1;
+
+    void MarkRenderPending() noexcept {
+        render_pending = true;
     }
 
     /// Returns true if the provided pixel format cannot be uploaded byte-for-byte.
@@ -90,6 +96,9 @@ public:
 
     /// Attempts to reinterpret a rectangle of source to another rectangle of dest.
     bool Reinterpret(Surface& source, Surface& dest, const VideoCore::TextureCopy& copy);
+
+    bool CopyAliased(Surface& source, Surface& dest, const VideoCore::TextureCopy& copy,
+                     u32 window_begin, u32 window_end);
 
     /// Fills the rectangle of the texture with the clear value provided.
     void ClearTexture(Surface& surface, const VideoCore::TextureClear& clear);
@@ -117,32 +126,55 @@ public:
     }
 
 private:
-    /// A linear, ring-allocated CPU-visible buffer used for copy-engine uploads/downloads.
+    /// A ring-allocated CPU-visible buffer used for copy-engine uploads/downloads.
     struct StagingBuffer {
         DkMemBlock memblock = nullptr;
         u8* cpu_addr = nullptr;
         DkGpuAddr gpu_addr = 0;
         u32 size = 0;
-        u32 offset = 0;
+        bool cpu_cached = false;
+        FencedRing ring;
     };
 
-    /// Resets the transfer command buffer and returns it ready for recording.
-    DkCmdBuf TransferBegin();
-    /// Finishes the recorded transfer list, submits it and waits for completion.
-    void TransferSubmit();
+    /// Returns the shared command buffer for recording a transfer.
+    DkCmdBuf TransferBegin(GpuWork work);
+    void TransferEnd();
+    void FlushAndWait();
 
     void CreateStaging(StagingBuffer& buffer, u32 size);
     void EnsureStaging(StagingBuffer& buffer, u32 size);
 
-    std::function<void()> flush_pending;
+    bool CreateReinterpretResources();
+    bool ConvertD24S8ToRGBA8(Surface& source, Surface& dest, const VideoCore::TextureCopy& copy);
+    bool ConvertColor16(Surface& source, Surface& dest, const VideoCore::TextureCopy& copy);
+    bool DrawReinterpret(Surface& source, Surface& dest, const VideoCore::TextureCopy& copy,
+                         const DkShader& shader, std::span<const DkImageView> views,
+                         std::span<const s32> params);
+
+    struct ReinterpretResources {
+        DkMemBlock code = nullptr;
+        DkMemBlock data = nullptr;
+        u8* data_cpu = nullptr;
+        DkGpuAddr data_gpu = 0;
+        DkShader vertex{};
+        DkShader d24s8_to_rgba8{};
+        DkShader color16{};
+        DkShader alias{};
+        FencedRing ring;
+        bool attempted = false;
+        bool ready = false;
+    } reinterpret;
+
     DkDevice device;
     DkQueue queue;
+    std::unique_ptr<Scheduler> scheduler;
+    bool transfer_dirty = false;
+    bool render_pending = false;
+    std::unique_ptr<TextureFilterer> filterer;
 
+public:
     std::unique_ptr<MemoryPool> image_pool;
     std::unique_ptr<MemoryPool> data_pool;
-
-    DkMemBlock cmdbuf_memblock = nullptr;
-    DkCmdBuf transfer_cmdbuf = nullptr;
 
     StagingBuffer upload_buffer;
     StagingBuffer download_buffer;
@@ -168,13 +200,26 @@ public:
         return tuple;
     }
 
-    /// Returns the Deko3d image.
+    /// Returns the deko3d image.
     [[nodiscard]] DkImage* Image(bool scaled = true) const noexcept {
         return (scaled && scaled_image) ? scaled_image.get() : image.get();
     }
 
+    /// Returns the normal map of a custom material
+    [[nodiscard]] const DkImage* NormalImage() const noexcept {
+        return normal_image.get();
+    }
+
+    [[nodiscard]] const DkImageDescriptor& NormalDescriptor() const noexcept {
+        return normal_descriptor;
+    }
+
     /// Builds a default image view over the surface image.
     [[nodiscard]] DkImageView View(bool scaled = true, u32 level = 0) const noexcept;
+
+    [[nodiscard]] const DkImageDescriptor& SampleDescriptor() const noexcept {
+        return sample_descriptor;
+    }
 
     /// Uploads pixel data in staging to a rectangle region of the surface texture.
     void Upload(const VideoCore::BufferTextureCopy& upload, const VideoCore::StagingData& staging);
@@ -187,7 +232,7 @@ public:
                   const VideoCore::StagingData& staging);
 
     /// Scales up the surface to match the new resolution scale.
-    void ScaleUp(u32 new_scale);
+    void ScaleUp(u32 new_scale, u8 new_sample_count);
 
     /// Returns the bpp of the internal surface format.
     u32 GetInternalBytesPerPixel() const;
@@ -200,6 +245,12 @@ private:
     /// Blits between the scaled and unscaled images.
     void BlitScale(const VideoCore::TextureBlit& blit, bool up_scale);
 
+    void UpdateSampleDescriptor();
+
+    [[nodiscard]] bool IsCompressed() const noexcept {
+        return material != nullptr && VideoCore::IsCustomFormatCompressed(custom_format);
+    }
+
 private:
     TextureRuntime* runtime;
     FormatTuple tuple;
@@ -207,6 +258,13 @@ private:
     std::unique_ptr<DkImage> scaled_image;
     MemoryAllocation allocation;
     MemoryAllocation scaled_allocation;
+    DkImageDescriptor sample_descriptor{};
+    std::unique_ptr<DkImage> normal_image;
+    MemoryAllocation normal_allocation;
+    DkImageDescriptor normal_descriptor{};
+    u32 image_levels = 1;
+    u32 sampled_levels = 0; // 0 samples every level
+    bool has_custom_mips = false;
 };
 
 class Framebuffer : public VideoCore::FramebufferParams {

@@ -1,9 +1,13 @@
 // Copyright 2020-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #include <chrono>
+#include <istream>
+#include <span>
 #include <sstream>
+#include <streambuf>
+#include <string_view>
 #include <cryptopp/hex.h>
 #include <fmt/ranges.h>
 #include "common/archives.h"
@@ -37,6 +41,14 @@ static_assert(sizeof(CSTHeader) == 256, "CSTHeader should be 256 bytes");
 #pragma pack(pop)
 
 constexpr std::array<u8, 4> header_magic_bytes{{'C', 'S', 'T', 0x1B}};
+
+class InputBuffer : public std::streambuf {
+public:
+    explicit InputBuffer(std::vector<u8>& data) {
+        char* begin = reinterpret_cast<char*>(data.data());
+        setg(begin, begin, begin + data.size());
+    }
+};
 
 std::string GetSaveStatePath(u64 program_id, u64 movie_id, u32 slot) {
     if (movie_id) {
@@ -148,18 +160,10 @@ SaveStateInfo GetSaveStateInfo(u64 program_id, u64 movie_id, u32 slot) {
 void System::SaveState(u32 slot) const {
     if (app_loader) {
         if (!app_loader->SupportsSaveStates()) {
-            throw std::runtime_error("The current app loader doesn't support save states");
+            throw std::runtime_error("Savestates are not supported by the current application "
+                                     "loader (Artic Base).");
         }
     }
-
-    std::ostringstream sstream{std::ios_base::binary};
-    // Serialize
-    oarchive oa{sstream};
-    oa&* this;
-
-    const std::string& str{sstream.str()};
-    const auto data = std::span<const u8>{reinterpret_cast<const u8*>(str.data()), str.size()};
-    auto buffer = Common::Compression::CompressDataZSTDDefault(data);
 
     const u64 movie_id = movie.GetCurrentMovieID();
     const auto path = GetSaveStatePath(title_id, movie_id, slot);
@@ -167,9 +171,10 @@ void System::SaveState(u32 slot) const {
         throw std::runtime_error("Could not create path " + path);
     }
 
-    FileUtil::IOFile file(path, "wb");
+    const std::string temp_path = path + ".tmp";
+    FileUtil::IOFile file(temp_path, "wb");
     if (!file) {
-        throw std::runtime_error("Could not open file " + path);
+        throw std::runtime_error("Could not open file " + temp_path);
     }
 
     CSTHeader header{};
@@ -187,16 +192,40 @@ void System::SaveState(u32 slot) const {
     std::memcpy(header.build_name.data(), build_fullname.c_str(),
                 std::min(build_fullname.length(), sizeof(header.build_name) - 1));
 
-    if (file.WriteBytes(&header, sizeof(header)) != sizeof(header) ||
-        file.WriteBytes(buffer.data(), buffer.size()) != buffer.size()) {
+    if (file.WriteBytes(&header, sizeof(header)) != sizeof(header)) {
+        throw std::runtime_error("Could not write to file " + temp_path);
+    }
+
+    bool ok = false;
+    {
+        Common::Compression::ZstdOutStreamBuf streambuf{
+            [&file](const u8* data, std::size_t size) {
+                return file.WriteBytes(data, size) == size;
+            }};
+        std::ostream sstream{&streambuf};
+        {
+            oarchive oa{sstream};
+            oa&* this;
+        }
+        sstream.flush();
+        ok = sstream.good() && streambuf.Finish();
+    }
+    if (!ok || !file.Close()) {
+        file.Close();
+        FileUtil::Delete(temp_path);
         throw std::runtime_error("Could not write to file " + path);
+    }
+    if (!FileUtil::Rename(temp_path, path)) {
+        FileUtil::Delete(temp_path);
+        throw std::runtime_error("Could not replace file " + path);
     }
 }
 
 void System::LoadState(u32 slot) {
     if (app_loader) {
         if (!app_loader->SupportsSaveStates()) {
-            throw std::runtime_error("The current app loader doesn't support save states");
+            throw std::runtime_error("Savestates are not supported by the current application "
+                                     "loader (Artic Base)");
         }
     }
     // Frontends that never call Network::Init leave the room member null.
@@ -208,35 +237,27 @@ void System::LoadState(u32 slot) {
     const u64 movie_id = movie.GetCurrentMovieID();
     const auto path = GetSaveStatePath(title_id, movie_id, slot);
 
-    std::vector<u8> decompressed;
-    {
-        std::vector<u8> buffer(FileUtil::GetSize(path) - sizeof(CSTHeader));
-
-        FileUtil::IOFile file(path, "rb");
-
-        // load header
-        CSTHeader header;
-        if (file.ReadBytes(&header, sizeof(header)) != sizeof(header)) {
-            throw std::runtime_error("Could not read from file at " + path);
-        }
-
-        // validate header
-        SaveStateInfo info;
-        info.slot = slot;
-        if (!ValidateSaveState(header, info, title_id, movie_id) ||
-            info.status == SaveStateInfo::ValidationStatus::BuildMismatch) {
-            throw std::runtime_error("Invalid savestate");
-        }
-
-        if (file.ReadBytes(buffer.data(), buffer.size()) != buffer.size()) {
-            throw std::runtime_error("Could not read from file at " + path);
-        }
-        decompressed = Common::Compression::DecompressDataZSTD(buffer);
+    FileUtil::IOFile file(path, "rb");
+    if (!file) {
+        throw std::runtime_error("Could not open file " + path);
     }
-    std::istringstream sstream{
-        std::string{reinterpret_cast<char*>(decompressed.data()), decompressed.size()},
-        std::ios_base::binary};
-    decompressed.clear();
+
+    CSTHeader header;
+    if (file.ReadBytes(&header, sizeof(header)) != sizeof(header)) {
+        throw std::runtime_error("Could not read from file at " + path);
+    }
+
+    SaveStateInfo info;
+    info.slot = slot;
+    if (!ValidateSaveState(header, info, title_id, movie_id) ||
+        info.status == SaveStateInfo::ValidationStatus::BuildMismatch) {
+        throw std::runtime_error("Invalid savestate");
+    }
+
+    Common::Compression::ZstdInStreamBuf streambuf{[&file](u8* data, std::size_t size) {
+        return file.ReadBytes(data, size);
+    }};
+    std::istream sstream{&streambuf};
 
     // Deserialize
     iarchive ia{sstream};
@@ -249,7 +270,7 @@ std::vector<u8> System::SaveStateBuffer() const {
     oarchive oa{sstream};
     oa&* this;
 
-    const std::string& str{sstream.str()};
+    const std::string_view str = sstream.view();
     const auto data = std::span<const u8>{reinterpret_cast<const u8*>(str.data()), str.size()};
     auto buffer = Common::Compression::CompressDataZSTDDefault(data);
 
@@ -306,13 +327,11 @@ bool System::LoadStateBuffer(std::vector<u8> buffer) {
         return false;
     }
 
-    std::vector<u8> state(buffer.begin() + sizeof(CSTHeader), buffer.end());
-    auto decompressed = Common::Compression::DecompressDataZSTD(state);
+    auto decompressed = Common::Compression::DecompressDataZSTD(
+        std::span<const u8>{buffer}.subspan(sizeof(CSTHeader)));
 
-    std::istringstream sstream{
-        std::string{reinterpret_cast<char*>(decompressed.data()), decompressed.size()},
-        std::ios_base::binary};
-    decompressed.clear();
+    InputBuffer streambuf{decompressed};
+    std::istream sstream{&streambuf};
 
     // Deserialize
     iarchive ia{sstream};

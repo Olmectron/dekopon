@@ -1,6 +1,6 @@
 // Copyright 2014-2026 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Refer to the misc/licenses/gplv2.txt file included.
 
 #include <array>
 #include <chrono>
@@ -91,7 +91,10 @@ struct HostBacking {
     void Free() {
 #ifdef __SWITCH__
         if (alias_handle) {
-            Core::Horizon::Arena::FreeAliasable(&alias_handle);
+            if (!Core::Horizon::Arena::FreeAliasable(&alias_handle)) {
+                LOG_CRITICAL(HW_Memory, "Could not release a {} MiB fastmem backing segment",
+                             size >> 20);
+            }
             ptr = nullptr;
             return;
         }
@@ -391,14 +394,29 @@ public:
                    arena_shadow[k] == src + static_cast<std::uint64_t>(k - p) * CITRA_PAGE_SIZE) {
                 ++k;
             }
-            Core::Horizon::Arena::UnmapAlias(ArenaVA(p), reinterpret_cast<std::uintptr_t>(src),
-                                             static_cast<std::size_t>(k - p) * CITRA_PAGE_SIZE);
+            if (!Core::Horizon::Arena::UnmapAlias(
+                    ArenaVA(p), reinterpret_cast<std::uintptr_t>(src),
+                    static_cast<std::size_t>(k - p) * CITRA_PAGE_SIZE)) {
+                u32 failed = 0;
+                for (u32 j = p; j < k; ++j) {
+                    if (!Core::Horizon::Arena::UnmapAlias(
+                            ArenaVA(j), reinterpret_cast<std::uintptr_t>(arena_shadow[j]),
+                            CITRA_PAGE_SIZE)) {
+                        ++failed;
+                    }
+                }
+                LOG_ERROR(HW_Memory,
+                          "Fastmem teardown: run at guest page 0x{:08X} ({} pages) needed a "
+                          "per-page unmap, {} pages still failed",
+                          p * CITRA_PAGE_SIZE, k - p, failed);
+            }
             for (u32 j = p; j < k; ++j) {
                 arena_shadow[j] = nullptr;
             }
             p = k;
         }
         Core::Horizon::Arena::ReleaseArena(&arena_handle);
+        LOG_INFO(HW_Memory, "Fastmem arena released");
         arena_base = nullptr;
         arena_size = 0;
         fastmem_pt_raw = nullptr;
@@ -574,6 +592,24 @@ public:
             src_buffer = static_cast<const u8*>(src_buffer) + copy_amount;
             remaining_size -= copy_amount;
         }
+    }
+
+    // Same lookup just without building a MemoryRef
+    u8* GetRawPointerForRasterizerCache(VAddr addr) const {
+        if (addr >= LINEAR_HEAP_VADDR && addr < LINEAR_HEAP_VADDR_END) {
+            return fcram.get() + (addr - LINEAR_HEAP_VADDR);
+        }
+        if (addr >= NEW_LINEAR_HEAP_VADDR && addr < NEW_LINEAR_HEAP_VADDR_END) {
+            return fcram.get() + (addr - NEW_LINEAR_HEAP_VADDR);
+        }
+        if (addr >= VRAM_VADDR && addr < VRAM_VADDR_END) {
+            return vram.get() + (addr - VRAM_VADDR);
+        }
+        if (addr >= PLUGIN_3GX_FB_VADDR && addr < PLUGIN_3GX_FB_VADDR_END && plugin_fb_address) {
+            return fcram.get() + (addr - PLUGIN_3GX_FB_VADDR + plugin_fb_address - FCRAM_PADDR);
+        }
+        UNREACHABLE();
+        return nullptr;
     }
 
     MemoryRef GetPointerForRasterizerCache(VAddr addr) const {
@@ -1015,14 +1051,14 @@ T MemorySystem::Read(const std::shared_ptr<PageTable>& page_table, const VAddr v
         RasterizerFlushVirtualRegion(vaddr, read_size, FlushMode::Flush);
 
         ReadType value;
-        std::memcpy(&value, GetPointerForRasterizerCache(vaddr), read_size);
+        std::memcpy(&value, impl->GetRawPointerForRasterizerCache(vaddr), read_size);
         return value;
     }
     case PageType::RasterizerCachedMemoryWatchpoint: {
         RasterizerFlushVirtualRegion(vaddr, read_size, FlushMode::Flush);
 
         ReadType value;
-        std::memcpy(&value, GetPointerForRasterizerCache(vaddr), read_size);
+        std::memcpy(&value, impl->GetRawPointerForRasterizerCache(vaddr), read_size);
 
 #ifdef ENABLE_GDBSTUB
         if (GDBStub::CheckBreakpoint(vaddr, read_size, GDBStub::BreakpointType::Read)) {
@@ -1101,12 +1137,12 @@ void MemorySystem::Write(const std::shared_ptr<PageTable>& page_table, const VAd
     }
     [[likely]] case PageType::RasterizerCachedMemory: {
         RasterizerFlushVirtualRegion(vaddr, sizeof(T), FlushMode::Invalidate);
-        std::memcpy(GetPointerForRasterizerCache(vaddr), &data, sizeof(T));
+        std::memcpy(impl->GetRawPointerForRasterizerCache(vaddr), &data, sizeof(T));
         break;
     }
     case PageType::RasterizerCachedMemoryWatchpoint: {
         RasterizerFlushVirtualRegion(vaddr, sizeof(T), FlushMode::Invalidate);
-        std::memcpy(GetPointerForRasterizerCache(vaddr), &data, sizeof(T));
+        std::memcpy(impl->GetRawPointerForRasterizerCache(vaddr), &data, sizeof(T));
 
 #ifdef ENABLE_GDBSTUB
         if (GDBStub::CheckBreakpoint(vaddr, sizeof(T), GDBStub::BreakpointType::Write)) {
@@ -1160,13 +1196,13 @@ bool MemorySystem::WriteExclusive(const VAddr vaddr, const T data, const T expec
     [[likely]] case PageType::RasterizerCachedMemory: {
         RasterizerFlushVirtualRegion(vaddr, sizeof(T), FlushMode::Invalidate);
         const auto volatile_pointer =
-            reinterpret_cast<volatile T*>(GetPointerForRasterizerCache(vaddr).GetPtr());
+            reinterpret_cast<volatile T*>(impl->GetRawPointerForRasterizerCache(vaddr));
         return Common::AtomicCompareAndSwap(volatile_pointer, data, expected);
     }
     case PageType::RasterizerCachedMemoryWatchpoint: {
         RasterizerFlushVirtualRegion(vaddr, sizeof(T), FlushMode::Invalidate);
         const auto volatile_pointer =
-            reinterpret_cast<volatile T*>(GetPointerForRasterizerCache(vaddr).GetPtr());
+            reinterpret_cast<volatile T*>(impl->GetRawPointerForRasterizerCache(vaddr));
 
 #ifdef ENABLE_GDBSTUB
         if (GDBStub::CheckBreakpoint(vaddr, sizeof(T), GDBStub::BreakpointType::Write)) {
@@ -1376,8 +1412,9 @@ void MemorySystem::RasterizerMarkRegionCached(PAddr start, u32 size, bool cached
                         }
                         break;
                     }
-                    default:
-                        UNREACHABLE();
+                    case PageType::Memory:
+                    case PageType::MemoryWatchpoint:
+                        break;
                     }
                 }
 

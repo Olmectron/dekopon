@@ -1,17 +1,17 @@
 // SPDX-FileCopyrightText: Azahar Emulator Project
 // Copyright(c) 2026: PalindromicBreadLoaf(palindromicbreadloaf@tuta.com)
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 #version 460
 
-// PICA fragment ubershader for the Deko3d backend.
+// PICA fragment ubershader for the deko3d backend.
 
 #define NUM_TEV_STAGES 6
 #define NUM_LIGHTS 8
 #define NUM_LIGHTING_SAMPLERS 24
 
-// Host depth-clip convention
-#define DEPTH_MINUS_ONE_TO_ONE 1
+// The deko3d device is created with DkDeviceFlags_DepthZeroToOne.
+#define DEPTH_MINUS_ONE_TO_ONE 0
 
 // Matches FSUniformData in shader/generator/shader_uniforms.h.
 struct LightSrc {
@@ -23,6 +23,8 @@ struct LightSrc {
     vec3 spot_direction;
     float dist_atten_bias;
     float dist_atten_scale;
+    int dist_atten_enable;
+    int spot_atten_enable;
 };
 layout (binding = 2, std140) uniform fs_data {
     int framebuffer_scale;
@@ -55,6 +57,8 @@ layout (binding = 2, std140) uniform fs_data {
     vec3 tex_lod_bias;
     vec4 tex_border_color[3];
     vec4 blend_color;
+    vec4 lighting_lut_scale[2];
+    vec4 tev_scale[3];
 };
 
 // Configuration selectors
@@ -70,14 +74,13 @@ layout (binding = 0, std140) uniform fs_config {
     uint cfg_lighting;              // LightConfig.raw
     uint cfg_proctex_enable;
     uint cfg_tex_border;            // 3 units x (enable_s | enable_t << 1)
-    uint cfg_pad0;
+    uint cfg_depth_from_viewport;
     uvec4 cfg_tev[NUM_TEV_STAGES];  // x=sources y=modifiers z=ops w=scales
     uvec4 cfg_light[2];             // 8 packed Light.raw words
     uvec4 cfg_lut_raw[2];           // 7 packed LutConfig.raw words (d0,d1,sp,fr,rr,rg,rb)
-    vec4 cfg_lut_scale[2];          // matching 7 LUT scales
 };
 
-// LUT slot indices into cfg_lut_raw / cfg_lut_scale.
+// LUT slot indices into cfg_lut_raw / lighting_lut_scale.
 #define LUT_D0 0
 #define LUT_D1 1
 #define LUT_SP 2
@@ -324,10 +327,11 @@ void do_lighting() {
         uint num = bitfieldExtract(light, 0, 3);
         bool directional = (light & (1u << 3)) != 0u;
         bool two_sided = (light & (1u << 4)) != 0u;
-        bool dist_atten_enable = (light & (1u << 5)) != 0u;
-        bool spot_atten_enable = (light & (1u << 6)) != 0u;
         bool geo_factor_0 = (light & (1u << 7)) != 0u;
         bool geo_factor_1 = (light & (1u << 8)) != 0u;
+
+        bool dist_atten_enable = light_src[num].dist_atten_enable != 0;
+        bool spot_atten_enable = light_src[num].spot_atten_enable != 0;
 
         vec3 lpos = light_src[num].position;
         g_light_vector = directional ? lpos : lpos + view;
@@ -342,7 +346,7 @@ void do_lighting() {
 
         float spot_atten = 1.0;
         if (spot_atten_enable && lut_supported(SAMPLER_SP, cfgL)) {
-            spot_atten = lut_lookup(cfg_lut_raw[LUT_SP >> 2][LUT_SP & 3], cfg_lut_scale[LUT_SP >> 2][LUT_SP & 3],
+            spot_atten = lut_lookup(cfg_lut_raw[LUT_SP >> 2][LUT_SP & 3], lighting_lut_scale[LUT_SP >> 2][LUT_SP & 3],
                                     SAMPLER_SP + num, two_sided, cfgL);
         }
 
@@ -362,7 +366,7 @@ void do_lighting() {
 
         float d0 = 1.0;
         if ((cfg_lut_raw[LUT_D0 >> 2][LUT_D0 & 3] & 1u) != 0u && lut_supported(SAMPLER_D0, cfgL)) {
-            d0 = lut_lookup(cfg_lut_raw[LUT_D0 >> 2][LUT_D0 & 3], cfg_lut_scale[LUT_D0 >> 2][LUT_D0 & 3],
+            d0 = lut_lookup(cfg_lut_raw[LUT_D0 >> 2][LUT_D0 & 3], lighting_lut_scale[LUT_D0 >> 2][LUT_D0 & 3],
                             SAMPLER_D0, two_sided, cfgL);
         }
         vec3 specular_0 = d0 * light_src[num].specular_0;
@@ -370,19 +374,19 @@ void do_lighting() {
 
         vec3 refl_value;
         if ((cfg_lut_raw[LUT_RR >> 2][LUT_RR & 3] & 1u) != 0u && lut_supported(SAMPLER_RR, cfgL)) {
-            refl_value.r = lut_lookup(cfg_lut_raw[LUT_RR >> 2][LUT_RR & 3], cfg_lut_scale[LUT_RR >> 2][LUT_RR & 3],
+            refl_value.r = lut_lookup(cfg_lut_raw[LUT_RR >> 2][LUT_RR & 3], lighting_lut_scale[LUT_RR >> 2][LUT_RR & 3],
                                       SAMPLER_RR, two_sided, cfgL);
         } else {
             refl_value.r = 1.0;
         }
         if ((cfg_lut_raw[LUT_RG >> 2][LUT_RG & 3] & 1u) != 0u && lut_supported(SAMPLER_RG, cfgL)) {
-            refl_value.g = lut_lookup(cfg_lut_raw[LUT_RG >> 2][LUT_RG & 3], cfg_lut_scale[LUT_RG >> 2][LUT_RG & 3],
+            refl_value.g = lut_lookup(cfg_lut_raw[LUT_RG >> 2][LUT_RG & 3], lighting_lut_scale[LUT_RG >> 2][LUT_RG & 3],
                                       SAMPLER_RG, two_sided, cfgL);
         } else {
             refl_value.g = refl_value.r;
         }
         if ((cfg_lut_raw[LUT_RB >> 2][LUT_RB & 3] & 1u) != 0u && lut_supported(SAMPLER_RB, cfgL)) {
-            refl_value.b = lut_lookup(cfg_lut_raw[LUT_RB >> 2][LUT_RB & 3], cfg_lut_scale[LUT_RB >> 2][LUT_RB & 3],
+            refl_value.b = lut_lookup(cfg_lut_raw[LUT_RB >> 2][LUT_RB & 3], lighting_lut_scale[LUT_RB >> 2][LUT_RB & 3],
                                       SAMPLER_RB, two_sided, cfgL);
         } else {
             refl_value.b = refl_value.r;
@@ -390,7 +394,7 @@ void do_lighting() {
 
         float d1 = 1.0;
         if ((cfg_lut_raw[LUT_D1 >> 2][LUT_D1 & 3] & 1u) != 0u && lut_supported(SAMPLER_D1, cfgL)) {
-            d1 = lut_lookup(cfg_lut_raw[LUT_D1 >> 2][LUT_D1 & 3], cfg_lut_scale[LUT_D1 >> 2][LUT_D1 & 3],
+            d1 = lut_lookup(cfg_lut_raw[LUT_D1 >> 2][LUT_D1 & 3], lighting_lut_scale[LUT_D1 >> 2][LUT_D1 & 3],
                             SAMPLER_D1, two_sided, cfgL);
         }
         vec3 specular_1 = d1 * refl_value * light_src[num].specular_1;
@@ -399,7 +403,7 @@ void do_lighting() {
         // Fresnel only applies on the last light slot.
         if (i == src_num - 1u && (cfg_lut_raw[LUT_FR >> 2][LUT_FR & 3] & 1u) != 0u &&
             lut_supported(SAMPLER_FR, cfgL)) {
-            float fr = lut_lookup(cfg_lut_raw[LUT_FR >> 2][LUT_FR & 3], cfg_lut_scale[LUT_FR >> 2][LUT_FR & 3],
+            float fr = lut_lookup(cfg_lut_raw[LUT_FR >> 2][LUT_FR & 3], lighting_lut_scale[LUT_FR >> 2][LUT_FR & 3],
                                   SAMPLER_FR, two_sided, cfgL);
             if (enable_primary_alpha) diffuse_sum.a = fr;
             if (enable_secondary_alpha) specular_sum.a = fr;
@@ -656,7 +660,9 @@ void main() {
         g_combiner_output.rgb = mix(fog_color.rgb, g_combiner_output.rgb, fog_factor);
     }
 
-    gl_FragDepth = g_depth;
+    if (cfg_depth_from_viewport == 0u || cfg_depthmap_enable == 1u) {
+        gl_FragDepth = g_depth;
+    }
     g_combiner_output = byteround(g_combiner_output);
     color = g_combiner_output;
 }

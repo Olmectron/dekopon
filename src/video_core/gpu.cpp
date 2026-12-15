@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #include <algorithm>
 #include <cstring>
@@ -10,6 +10,7 @@
 #include "video_core/rasterizer_cache/cache_stats.h"
 #include "common/archives.h"
 #include "common/hacks/hack_manager.h"
+#include "common/horizon_profiling.h"
 #include "common/microprofile.h"
 #include "common/settings.h"
 #include "core/arm/arm_interface.h"
@@ -156,28 +157,45 @@ GPU::~GPU() = default;
 
 GPU::Impl::~Impl() = default;
 
-PAddr GPU::VirtualToPhysicalAddress(VAddr addr) {
-    if (addr == 0) {
-        return 0;
-    }
+constexpr Result ResultInvalidGpuBuffer(ErrorDescription::InvalidAddress, ErrorModule::GX,
+                                        ErrorSummary::InvalidArgument,
+                                        ErrorLevel::Usage); // 0xE0E02BF5
+constexpr Result ResultUnknownGxCommand(ErrorDescription::NotImplemented, ErrorModule::GX,
+                                        ErrorSummary::NotSupported,
+                                        ErrorLevel::Usage); // 0xE0C02BF4
 
+std::optional<PAddr> GPU::VirtualToPhysicalAddress(VAddr addr, u32 size) {
+    // Address translation of the GSP module.
+    // The linear heaps and the New 3DS extra memory must contain both the start,
+    // and the end of the buffer, VRAM only the start. The ends of the
+    // ranges are inclusive.
+    const VAddr end = addr + size;
+    const auto contains = [addr, end](VAddr range_start, VAddr range_end) {
+        return addr >= range_start && addr <= range_end && end >= range_start && end <= range_end;
+    };
+
+    if (contains(Memory::LINEAR_HEAP_VADDR, Memory::LINEAR_HEAP_VADDR_END)) {
+        return addr - Memory::LINEAR_HEAP_VADDR + Memory::FCRAM_PADDR;
+    }
+    if (contains(Memory::NEW_LINEAR_HEAP_VADDR, Memory::NEW_LINEAR_HEAP_VADDR_END)) {
+        return addr - Memory::NEW_LINEAR_HEAP_VADDR + Memory::FCRAM_PADDR;
+    }
     if (addr >= Memory::VRAM_VADDR && addr <= Memory::VRAM_VADDR_END) {
         return addr - Memory::VRAM_VADDR + Memory::VRAM_PADDR;
     }
-    if (addr >= Memory::LINEAR_HEAP_VADDR && addr <= Memory::LINEAR_HEAP_VADDR_END) {
-        return addr - Memory::LINEAR_HEAP_VADDR + Memory::FCRAM_PADDR;
+    if (contains(Memory::N3DS_EXTRA_RAM_VADDR, Memory::N3DS_EXTRA_RAM_VADDR_END)) {
+        return addr - Memory::N3DS_EXTRA_RAM_VADDR + Memory::N3DS_EXTRA_RAM_PADDR;
     }
-    if (addr >= Memory::NEW_LINEAR_HEAP_VADDR && addr <= Memory::NEW_LINEAR_HEAP_VADDR_END) {
-        return addr - Memory::NEW_LINEAR_HEAP_VADDR + Memory::FCRAM_PADDR;
-    }
+
+    // TODO(PabloMK7): Find a better way to handle this.
     PAddr plg_fb_addr;
-    if (addr >= Memory::PLUGIN_3GX_FB_VADDR && addr <= Memory::PLUGIN_3GX_FB_VADDR_END &&
+    if (contains(Memory::PLUGIN_3GX_FB_VADDR, Memory::PLUGIN_3GX_FB_VADDR_END) &&
         (plg_fb_addr = impl->system.Memory().Plugin3GXFramebufferAddress())) {
         return addr - Memory::PLUGIN_3GX_FB_VADDR + plg_fb_addr;
     }
 
-    LOG_ERROR(HW_Memory, "Unknown virtual address @ 0x{:08X}", addr);
-    return addr;
+    LOG_ERROR(HW_GPU, "Invalid GPU buffer address 0x{:08X} (size 0x{:X})", addr, size);
+    return std::nullopt;
 }
 
 void GPU::SetInterruptHandler(Service::GSP::InterruptHandler handler) {
@@ -193,26 +211,13 @@ void GPU::SetInterruptHandler(Service::GSP::InterruptHandler handler) {
 // took the game from 30 fps to 18. Remember the range the last flush left clean and answer
 // those reads without going to the rasterizer, until something becomes dirty again.
 void GPU::FlushRegion(PAddr addr, u32 size) {
-    if (!impl->use_async) {
-        VideoCore::CacheStats::read_flush_requests.fetch_add(1, std::memory_order_relaxed);
-        if (addr >= impl->clean_lower && addr + size <= impl->clean_upper &&
-            impl->rasterizer->DirtyGeneration() == impl->clean_generation) {
-            VideoCore::CacheStats::read_flush_skipped.fetch_add(1, std::memory_order_relaxed);
-            return;
-        }
-        VideoCore::CacheStats::ScopedMicros timer{VideoCore::CacheStats::flush_total_micros};
-        impl->rasterizer->FlushRegion(addr, size);
-        PAddr lower{}, upper{};
-        u64 generation{};
-        if (impl->rasterizer->GetCleanRange(addr, lower, upper, generation)) {
-            impl->clean_lower = lower;
-            impl->clean_upper = upper;
-            impl->clean_generation = generation;
-        } else {
-            impl->clean_lower = impl->clean_upper = 0;
-        }
+    // Under the async GPU thread a stale clear bit can only come from work whose completion
+    // interrupt the GPU thread has not raised yet.
+    if (!impl->rasterizer->MayHaveDirtyData(addr, size)) {
         return;
     }
+    static Common::HorizonProfiling::Counter dirty_reads{"gpu.flush_dirty"};
+    dirty_reads.Add();
     SyncGpuThread();
     impl->rasterizer->FlushRegion(addr, size);
 }
@@ -245,7 +250,7 @@ void GPU::InvalidateRegion(PAddr addr, u32 size) {
     impl->pending_invalidate_start = addr;
     impl->pending_invalidate_end = end;
     impl->has_pending_invalidate = true;
-    if (impl->strict_sync) {
+    if (impl->strict_sync || impl->rasterizer->MayHaveDirtyData(addr, size)) {
         SyncGpuThread();
     }
 }
@@ -284,6 +289,10 @@ void GPU::UpdateCurrentFramebufferLayout(bool is_portrait_mode) {
     }
 }
 
+bool GPU::HasPendingAsyncWork() const {
+    return impl->gpu_thread && !impl->gpu_thread->IsIdle();
+}
+
 void GPU::SyncGpuThread() {
     if (!impl->gpu_thread || impl->gpu_thread->IsCurrent()) {
         return;
@@ -310,9 +319,10 @@ void GPU::FlushPendingInvalidate() {
     QueueAsync(InvalidateRegionCommand{addr, size});
 }
 
-void GPU::Execute(const Service::GSP::Command& command) {
+Result GPU::Execute(const Service::GSP::Command& command) {
     using Service::GSP::CommandId;
     auto& regs = impl->shadow_regs;
+    Result result = ResultSuccess;
 
     switch (command.id) {
     case CommandId::RequestDma: {
@@ -344,8 +354,10 @@ void GPU::Execute(const Service::GSP::Command& command) {
         auto& params = command.submit_gpu_cmdlist;
         auto& cmdbuffer = regs.internal.pipeline.command_buffer;
 
-        // Write to the command buffer GPU registers
-        cmdbuffer.addr[0].Assign(VirtualToPhysicalAddress(params.address) >> 3);
+        // Write to the command buffer GPU registers.
+        // The GSP module uses address 0 when the buffer is not in GPU visible memory.
+        const PAddr address = VirtualToPhysicalAddress(params.address, params.size).value_or(0);
+        cmdbuffer.addr[0].Assign(address >> 3);
         cmdbuffer.size[0].Assign(params.size >> 3);
         cmdbuffer.trigger[0] = 1;
 
@@ -357,12 +369,29 @@ void GPU::Execute(const Service::GSP::Command& command) {
         auto& params = command.memory_fill;
         auto& memfill = regs.memory_fill_config;
 
+        const auto translate = [this](u32 start, u32 end) -> std::optional<PAddr> {
+            if (start >= end) {
+                return std::nullopt;
+            }
+            return VirtualToPhysicalAddress(start, end - start);
+        };
+
         // Write to the memory fill GPU registers.
         // If both buffers are set GSP dispatches PSC0 only.
         const bool has_both_bufs = params.start1 != 0 && params.start2 != 0;
+        bool fills_guest_ram = false;
+        const auto note_target = [&fills_guest_ram](PAddr address) {
+            fills_guest_ram |= address < Memory::VRAM_PADDR || address >= Memory::VRAM_PADDR_END;
+        };
         if (params.start1 != 0) {
-            memfill[0].address_start = VirtualToPhysicalAddress(params.start1) >> 3;
-            memfill[0].address_end = VirtualToPhysicalAddress(params.end1) >> 3;
+            const auto start = translate(params.start1, params.end1);
+            if (!start) {
+                result = ResultInvalidGpuBuffer;
+                break;
+            }
+            note_target(*start);
+            memfill[0].address_start = *start >> 3;
+            memfill[0].address_end = (*start + params.end1 - params.start1) >> 3;
             memfill[0].value_32bit = params.value1;
             memfill[0].control = params.control1;
             const u32 interrupt_index = has_both_bufs ? std::numeric_limits<u32>::max() : 0;
@@ -375,8 +404,14 @@ void GPU::Execute(const Service::GSP::Command& command) {
             memfill[0].trigger.Assign(0);
         }
         if (params.start2 != 0) {
-            memfill[1].address_start = VirtualToPhysicalAddress(params.start2) >> 3;
-            memfill[1].address_end = VirtualToPhysicalAddress(params.end2) >> 3;
+            const auto start = translate(params.start2, params.end2);
+            if (!start) {
+                result = ResultInvalidGpuBuffer;
+                break;
+            }
+            note_target(*start);
+            memfill[1].address_start = *start >> 3;
+            memfill[1].address_end = (*start + params.end2 - params.start2) >> 3;
             memfill[1].value_32bit = params.value2;
             memfill[1].control = params.control2;
             const u32 interrupt_index = has_both_bufs ? 0 : 1;
@@ -388,7 +423,7 @@ void GPU::Execute(const Service::GSP::Command& command) {
             }
             memfill[1].trigger.Assign(0);
         }
-        if (impl->strict_sync) {
+        if (impl->strict_sync || fills_guest_ram) {
             SyncGpuThread();
         }
         break;
@@ -398,8 +433,12 @@ void GPU::Execute(const Service::GSP::Command& command) {
         auto& display_transfer = regs.display_transfer_config;
 
         // Write to the transfer engine GPU registers.
-        display_transfer.input_address = VirtualToPhysicalAddress(params.in_buffer_address) >> 3;
-        display_transfer.output_address = VirtualToPhysicalAddress(params.out_buffer_address) >> 3;
+        // The GSP module uses address 0 when the buffer is not in GPU visible memory (only the
+        // first byte is checked).
+        display_transfer.input_address =
+            VirtualToPhysicalAddress(params.in_buffer_address, 1).value_or(0) >> 3;
+        display_transfer.output_address =
+            VirtualToPhysicalAddress(params.out_buffer_address, 1).value_or(0) >> 3;
         display_transfer.input_size = params.in_buffer_size;
         display_transfer.output_size = params.out_buffer_size;
         display_transfer.flags = params.flags;
@@ -422,8 +461,11 @@ void GPU::Execute(const Service::GSP::Command& command) {
         auto& texture_copy = regs.display_transfer_config;
 
         // Write to the transfer engine GPU registers.
-        texture_copy.input_address = VirtualToPhysicalAddress(params.in_buffer_address) >> 3;
-        texture_copy.output_address = VirtualToPhysicalAddress(params.out_buffer_address) >> 3;
+        // The GSP module uses address 0 when the buffer is not in GPU visible memory.
+        texture_copy.input_address =
+            VirtualToPhysicalAddress(params.in_buffer_address, params.size).value_or(0) >> 3;
+        texture_copy.output_address =
+            VirtualToPhysicalAddress(params.out_buffer_address, params.size).value_or(0) >> 3;
         texture_copy.texture_copy.size = params.size;
         texture_copy.texture_copy.input_size = params.in_width_gap;
         texture_copy.texture_copy.output_size = params.out_width_gap;
@@ -449,30 +491,48 @@ void GPU::Execute(const Service::GSP::Command& command) {
     }
     default:
         LOG_ERROR(HW_GPU, "Unknown command {:#08X}", command.id.Value());
+        result = ResultUnknownGxCommand;
     }
 
     // Notify debugger that a GSP command was processed.
     if (impl->debug_context) {
         impl->debug_context->OnEvent(Pica::DebugContext::Event::GSPCommandProcessed, &command);
     }
+    return result;
 }
 
 void GPU::SetBufferSwap(u32 screen_id, const Service::GSP::FrameBufferInfo& info) {
-    const PAddr phys_address_left = VirtualToPhysicalAddress(info.address_left);
-    const PAddr phys_address_right = VirtualToPhysicalAddress(info.address_right);
+    // The GSP module does not apply a framebuffer outside GPU visible memory. The right address
+    // is used only for the top screen in stereoscopic mode and when it is not zero.
+    // Otherwise the left address is used for both eyes.
+    const auto phys_address_left = VirtualToPhysicalAddress(info.address_left, info.stride);
+    if (!phys_address_left) {
+        return;
+    }
 
+    // Update framebuffer properties.
     auto& framebuffer = impl->shadow_regs.framebuffer_config[screen_id];
+    if (screen_id == 0) {
+        const bool stereoscopic = (info.format & 0x70) == 0x20;
+        const PAddr phys_address_right =
+            (!stereoscopic || info.address_right == 0)
+                ? *phys_address_left
+                : VirtualToPhysicalAddress(info.address_right, info.stride).value_or(0);
+        if (info.active_fb == 0) {
+            framebuffer.address_right1 = phys_address_right;
+        } else {
+            framebuffer.address_right2 = phys_address_right;
+        }
+    }
     if (info.active_fb == 0) {
-        framebuffer.address_left1 = phys_address_left;
-        framebuffer.address_right1 = phys_address_right;
+        framebuffer.address_left1 = *phys_address_left;
     } else {
-        framebuffer.address_left2 = phys_address_left;
-        framebuffer.address_right2 = phys_address_right;
+        framebuffer.address_left2 = *phys_address_left;
     }
 
     framebuffer.stride = info.stride;
-    framebuffer.format = info.format;
-    framebuffer.active_fb = info.shown_fb;
+    framebuffer.format = (framebuffer.format & 0xFFFF0000) | (info.format & 0xFFFF);
+    framebuffer.active_fb = info.shown_fb & 0xFF;
 
     if (screen_id == 0) {
         MicroProfileFlip();
@@ -483,8 +543,14 @@ void GPU::SetBufferSwap(u32 screen_id, const Service::GSP::FrameBufferInfo& info
         Core::PerfStats::game_frames_updated = true;
     }
 
-    BufferSwapCommand command{screen_id,   phys_address_left, phys_address_right, info.active_fb,
-                              info.stride, info.format,       info.shown_fb};
+    const bool first = info.active_fb == 0;
+    BufferSwapCommand command{screen_id,
+                              first ? framebuffer.address_left1 : framebuffer.address_left2,
+                              first ? framebuffer.address_right1 : framebuffer.address_right2,
+                              info.active_fb,
+                              framebuffer.stride,
+                              framebuffer.format,
+                              framebuffer.active_fb};
     if (ShouldUseAsync()) {
         QueueAsync(command);
         if (impl->strict_sync) {
@@ -682,6 +748,12 @@ void GPU::FlushRegWriteBatch() {
 
 void GPU::DispatchCmdList(u32 index, PAddr address, u32 size) {
     const std::span<const u8> commands = GuestCommandList(address, size);
+    if (!commands.data() || commands.size() != size) {
+        LOG_ERROR(HW_GPU, "Invalid command list address 0x{:08X} (size 0x{:X})", address, size);
+        SyncGpuThread();
+        impl->signal_interrupt(Service::GSP::InterruptId::P3D, 0, 0);
+        return;
+    }
     if (ShouldUseAsync() && commands.size() <= GPUThread::PayloadCapacity) {
         QueueAsync(SubmitCmdListCommand{index, address}, commands);
         return;
@@ -708,6 +780,12 @@ const Pica::PicaCore& GPU::PicaCore() const {
 GraphicsDebugger& GPU::Debugger() {
     return impl->gpu_debugger;
 }
+
+#ifdef ENABLE_FREECAM
+void GPU::SetFreeCam(const std::array<f32, 16>& matrix, bool skip_2d) {
+    impl->rasterizer->SetFreeCam(matrix, skip_2d);
+}
+#endif
 
 void GPU::ApplyPerProgramSettings(u64 program_ID) {
     auto hack = Common::Hacks::hack_manager.GetHack(
@@ -1043,11 +1121,7 @@ u64 GPU::QueueAsync(const GPUCommandData& command, std::span<const u8> payload) 
 
 std::span<const u8> GPU::GuestCommandList(PAddr address, u32 size) const {
     const MemoryRef memory = impl->memory.GetPhysicalRef(address);
-    const auto source = memory.GetReadBytes<u8>(size);
-    if (source.size() != size) {
-        LOG_ERROR(HW_GPU, "Cannot read command list at {:#010X} with size {:#X}", address, size);
-    }
-    return source;
+    return memory.GetReadBytes<u8>(size);
 }
 
 void GPU::SignalInterruptFromGPU(Service::GSP::InterruptId interrupt_id, u64 delay_ns,

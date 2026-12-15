@@ -1,6 +1,6 @@
 // Copyright 2023-2024 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Refer to the misc/licenses/gplv2.txt file included.
 
 #pragma once
 
@@ -41,13 +41,8 @@ inline void CallFarFunction(oaknut::CodeGenerator& code, const T f) {
 template <typename T>
 inline void CallFarFunction(oaknut::VectorCodeGenerator& code, const T f) {
     static_assert(std::is_pointer_v<T>, "Argument must be a (function) pointer.");
-    // X16(IP0) and X17(IP1) is the standard veneer register
-    // LR is also available as an intermediate register
-    // https://developer.arm.com/documentation/102374/0101/Procedure-Call-Standard
-    //
-    // The address is loaded as an immediate, never with MOVP2R: that one picks ADR/ADRP when
-    // the target is within reach of where the code is being assembled, and code assembled
-    // into a vector runs somewhere else once it is copied to executable memory.
+    // The buffer is copied elsewhere before it runs, so the PC-relative forms MOVP2R picks for a
+    // nearby target would resolve against the wrong PC.
     code.MOV(oaknut::util::X16, reinterpret_cast<std::uint64_t>(f));
     code.BLR(oaknut::util::X16);
 }

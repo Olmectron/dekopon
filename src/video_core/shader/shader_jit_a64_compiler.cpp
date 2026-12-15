@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Refer to the misc/licenses/gplv2.txt file included.
 
 #include "common/arch.h"
 #if CITRA_ARCH(arm64)
@@ -351,16 +351,27 @@ void JitShader::Compile_DestEnable(Instruction instr, QReg src) {
         // register...
         if (dest.GetRegisterType() == RegisterType::Output) {
             ADD(XSCRATCH0, STATE, dest_offset_disp);
-
             LDRB(XSCRATCH1.toW(), STATE, ShaderUnit::OutputBankOffset());
             LSL(XSCRATCH1, XSCRATCH1, OutputBankShift);
             ADD(XSCRATCH0, XSCRATCH0, XSCRATCH1);
-
-            LDR(VSCRATCH0, XSCRATCH0);
         } else {
-            LDR(VSCRATCH0, STATE, dest_offset_disp);
+            ADD(XSCRATCH0, STATE, dest_offset_disp);
         }
 
+        // Special case masked-write of contiguous elements
+        if (swiz.dest_mask == 0b1000) {
+            ST1(List{src.Selem()[0]}, XSCRATCH0);
+            return;
+        } else if (swiz.dest_mask == 0b1100) {
+            ST1(List{src.Delem()[0]}, XSCRATCH0);
+            return;
+        } else if (swiz.dest_mask == 0b1110) {
+            ST1(List{src.Delem()[0]}, XSCRATCH0, POST_INDEXED, 8);
+            ST1(List{src.Selem()[2]}, XSCRATCH0);
+            return;
+        }
+
+        LDR(VSCRATCH0, XSCRATCH0);
         // MOVI encodes a 64-bit value into an 8-bit immidiate by replicating bits
         // The 8-bit immediate "a:b:c:d:e:f:g:h" maps to the 64-bit value:
         // "aaaaaaaabbbbbbbbccccccccddddddddeeeeeeeeffffffffgggggggghhhhhhhh"
@@ -394,11 +405,7 @@ void JitShader::Compile_DestEnable(Instruction instr, QReg src) {
         BSL(VSCRATCH2.B16(), src.B16(), VSCRATCH0.B16());
 
         // Store dest back to memory
-        if (dest.GetRegisterType() == RegisterType::Output) {
-            STR(VSCRATCH2, XSCRATCH0);
-        } else {
-            STR(VSCRATCH2, STATE, dest_offset_disp);
-        }
+        STR(VSCRATCH2, XSCRATCH0);
     }
 }
 
@@ -865,8 +872,7 @@ void JitShader::Compile_EMIT(Instruction instr) {
     CBNZ(XSCRATCH0, have_emitter);
 
     ABI_PushRegisters(*this, PersistentCallerSavedRegs());
-    // An immediate, not MOVP2R: this code is assembled in a vector and runs elsewhere.
-    MOV(ABI_PARAM1, reinterpret_cast<std::uint64_t>("Execute EMIT on VS"));
+    MOV(ABI_PARAM1, reinterpret_cast<u64>("Execute EMIT on VS"));
     CallFarFunction(*this, LogCritical);
     ABI_PopRegisters(*this, PersistentCallerSavedRegs());
     B(end);
@@ -888,7 +894,7 @@ void JitShader::Compile_SETE(Instruction instr) {
     CBNZ(XSCRATCH0, have_emitter);
 
     ABI_PushRegisters(*this, PersistentCallerSavedRegs());
-    MOV(ABI_PARAM1, reinterpret_cast<std::uint64_t>("Execute SETEMIT on VS"));
+    MOV(ABI_PARAM1, reinterpret_cast<u64>("Execute SETEMIT on VS"));
     CallFarFunction(*this, LogCritical);
     ABI_PopRegisters(*this, PersistentCallerSavedRegs());
     B(end);

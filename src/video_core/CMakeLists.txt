@@ -19,6 +19,10 @@ add_library(video_core STATIC EXCLUDE_FROM_ALL
     gpu_thread.h
     overlay.cpp
     overlay.h
+    overlay_geometry.cpp
+    overlay_geometry.h
+    renderer_vulkan/overlay_font.cpp
+    renderer_vulkan/overlay_font.h
     pica_types.h
     precompiled_headers.h
     rasterizer_accelerated.cpp
@@ -52,6 +56,7 @@ add_library(video_core STATIC EXCLUDE_FROM_ALL
     pica/packed_attribute.h
     pica/vertex_loader.cpp
     pica/vertex_loader.h
+    rasterizer_cache/dirty_page_map.h
     rasterizer_cache/framebuffer_base.h
     rasterizer_cache/pixel_format.cpp
     rasterizer_cache/pixel_format.h
@@ -62,6 +67,7 @@ add_library(video_core STATIC EXCLUDE_FROM_ALL
     rasterizer_cache/slot_id.h
     rasterizer_cache/surface_base.cpp
     rasterizer_cache/surface_base.h
+    rasterizer_cache/surface_debug.h
     rasterizer_cache/surface_params.cpp
     rasterizer_cache/surface_params.h
     rasterizer_cache/texture_codec.h
@@ -106,6 +112,11 @@ add_library(video_core STATIC EXCLUDE_FROM_ALL
     video_core.h
 )
 
+if (ENABLE_SURFACE_VIEWER)
+    target_sources(video_core PRIVATE
+        rasterizer_cache/surface_debug.cpp
+    )
+endif()
 if (ENABLE_SOFTWARE_RENDERER)
     target_sources(video_core PRIVATE
         renderer_software/renderer_software.cpp
@@ -164,8 +175,6 @@ endif()
 if (ENABLE_VULKAN)
     target_sources(video_core PRIVATE
         renderer_vulkan/pica_to_vk.h
-        renderer_vulkan/overlay_font.cpp
-        renderer_vulkan/overlay_font.h
         renderer_vulkan/renderer_vulkan.cpp
         renderer_vulkan/renderer_vulkan.h
         renderer_vulkan/vk_blit_helper.cpp
@@ -212,7 +221,7 @@ if (ENABLE_VULKAN)
         shader/generator/spv_fs_shader_gen.h
     )
     target_link_libraries(video_core PRIVATE vulkan-headers vma sirit SPIRV glslang)
-    if (ENABLE_LSFG)
+    if (ENABLE_LSFG_VK)
         target_sources(video_core PRIVATE
             renderer_vulkan/vk_lsfg.cpp
             renderer_vulkan/vk_lsfg.h
@@ -228,6 +237,8 @@ endif()
 if (ENABLE_DEKO3D)
     target_sources(video_core PRIVATE
         renderer_deko3d/dk_common.h
+        renderer_deko3d/dk_disk_cache.cpp
+        renderer_deko3d/dk_disk_cache.h
         renderer_deko3d/dk_display_switch.cpp
         renderer_deko3d/dk_display_switch.h
         renderer_deko3d/dk_memory.cpp
@@ -235,16 +246,24 @@ if (ENABLE_DEKO3D)
         renderer_deko3d/dk_rasterizer.cpp
         renderer_deko3d/dk_rasterizer.h
         renderer_deko3d/dk_rasterizer_cache.cpp
+        renderer_deko3d/dk_scheduler.cpp
+        renderer_deko3d/dk_scheduler.h
         renderer_deko3d/dk_shader.cpp
         renderer_deko3d/dk_shader.h
         renderer_deko3d/dk_shader_compiler.cpp
         renderer_deko3d/dk_shader_compiler.h
+        renderer_deko3d/dk_shader_worker.cpp
+        renderer_deko3d/dk_shader_worker.h
+        renderer_deko3d/dk_texture_filter.cpp
+        renderer_deko3d/dk_texture_filter.h
         renderer_deko3d/dk_texture_runtime.cpp
         renderer_deko3d/dk_texture_runtime.h
         renderer_deko3d/pica_to_dk.h
         renderer_deko3d/renderer_deko3d.cpp
         renderer_deko3d/renderer_deko3d.h
         renderer_deko3d/uam_bridge.h
+        renderer_deko3d/uam_heap.cpp
+        renderer_deko3d/uam_heap.h
     )
     set_source_files_properties(renderer_deko3d/dk_display_switch.cpp PROPERTIES
         SKIP_PRECOMPILE_HEADERS ON)
@@ -258,8 +277,24 @@ if (ENABLE_DEKO3D)
     target_link_libraries(video_core PRIVATE deko3d)
 
     # Runtime GLSL->DKSH shader compiler.
-    include(Uam)
-    target_link_libraries(video_core PRIVATE uam)
+    if (OUNCE)
+        include(Uam2rt)
+        target_sources(video_core PRIVATE renderer_deko3d/uam2_bridge.cpp)
+        target_link_libraries(video_core PRIVATE deko3d uam2rt glslang SPIRV
+                              glslang-default-resource-limits)
+    else()
+        include(Uam)
+        target_link_libraries(video_core PRIVATE uam)
+    endif()
+
+    if (ENABLE_LSFG)
+        target_sources(video_core PRIVATE
+            renderer_deko3d/dk_lsfg.cpp
+            renderer_deko3d/dk_lsfg.h
+        )
+        include(LsfgNx)
+        target_link_libraries(video_core PRIVATE lsfg_nx)
+    endif()
 endif()
 
 # The overlays' geometry (frame rate, notices, quick menu), shared by the GPU renderers.

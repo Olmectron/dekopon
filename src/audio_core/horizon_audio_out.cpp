@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: Azahar Emulator Project
 // Copyright(c) 2026: PalindromicBreadLoaf(palindromicbreadloaf@tuta.com)
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "audio_core/horizon_audio_out.h"
 
@@ -11,6 +11,7 @@
 #include <new>
 #include <thread>
 #include <switch.h>
+#include "common/horizon_profiling.h"
 #include "common/horizon_thread.h"
 
 // Libnx-based audio output made specifically for the Switch
@@ -51,6 +52,7 @@ void FillBuffer(AudioOut& audio_out, AudioOutBuffer& buffer) {
 }
 
 void AudioThread(AudioOut* audio_out) {
+    Common::HorizonProfiling::RegisterCurrentThread("AudioOut");
     Common::Horizon::PinCurrentThread(Common::Horizon::CoreAudio);
     // Above the 44 default (lower is higher) so this thread isn't preempted right when it needs to append its next buffer.
     svcSetThreadPriority(CUR_THREAD_HANDLE, 38);

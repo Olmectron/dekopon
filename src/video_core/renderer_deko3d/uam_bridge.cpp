@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: Azahar Emulator Project
 // Copyright(c) 2026: PalindromicBreadLoaf(palindromicbreadloaf@tuta.com)
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 // This file is compiled into the isolated uam blob, not into video_core. It is the only part of
 // that blob the rest of the backend can reach (see CMakeModules/Uam.cmake).
@@ -24,6 +24,7 @@
 // clang-format on
 
 #include "video_core/renderer_deko3d/uam_bridge.h"
+#include "video_core/renderer_deko3d/uam_heap.h"
 
 namespace {
 thread_local FILE* s_uam_stderr = nullptr;
@@ -37,6 +38,12 @@ constexpr uint32_t SPH_OFFSET = SHADER_START_OFFSET - sizeof(NvShaderHeader);
 
 // Mirrors DekoCompiler::OutputDksh, writing to memory instead of a file.
 void* BuildDksh(const DekoCompiler& compiler, size_t* out_size) {
+    if (compiler.m_dkph.per_warp_scratch_sz > UamMaxPerWarpScratch) {
+        std::fprintf(s_uam_stderr, "shader needs %u bytes of scratch per warp, limit is %u\n",
+                     compiler.m_dkph.per_warp_scratch_sz, UamMaxPerWarpScratch);
+        return nullptr;
+    }
+
     const bool is_compute = compiler.m_stage == pipeline_stage_compute;
     const uint32_t code_base = is_compute ? 0 : SHADER_START_OFFSET;
     const uint32_t data_off = Align256(code_base + compiler.m_codeSize);
@@ -81,6 +88,24 @@ void ReleaseCompilerOutput(DekoCompiler& compiler) {
     compiler.m_code = nullptr;
 }
 } // namespace
+
+// compiler_iface's call to nv50_ir_generate_code is linked to this (ld --wrap).
+extern "C" int __real_nv50_ir_generate_code(nv50_ir_prog_info* info);
+
+extern "C" int __wrap_nv50_ir_generate_code(nv50_ir_prog_info* info) {
+    UamHeapBegin();
+    int ret = __real_nv50_ir_generate_code(info);
+    const bool had_code = info->bin.code != nullptr;
+    info->bin.code = static_cast<uint32_t*>(UamHeapExport(info->bin.code));
+    info->bin.relocData = UamHeapExport(info->bin.relocData);
+    info->bin.fixupData = UamHeapExport(info->bin.fixupData);
+    info->bin.syms = static_cast<nv50_ir_prog_symbol*>(UamHeapExport(info->bin.syms));
+    UamHeapEnd();
+    if (had_code && !info->bin.code && ret >= 0) {
+        ret = -1;
+    }
+    return ret;
+}
 
 extern "C" FILE* UamGetStderr() {
     return s_uam_stderr ? s_uam_stderr : UamGetSystemStderr();

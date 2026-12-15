@@ -1,21 +1,24 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #pragma once
 
+#include <deque>
 #include <functional>
 #include <list>
 #include <optional>
 #include <span>
+#include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 #include <boost/icl/interval_map.hpp>
 #include <tsl/robin_map.h>
 
+#include "video_core/rasterizer_cache/dirty_page_map.h"
 #include "video_core/rasterizer_cache/framebuffer_base.h"
 #include "video_core/rasterizer_cache/sampler_params.h"
+#include "video_core/rasterizer_cache/surface_debug.h"
 #include "video_core/rasterizer_cache/surface_params.h"
 #include "video_core/rasterizer_cache/texture_cube.h"
 
@@ -56,6 +59,7 @@ enum class MatchFlags {
 DECLARE_ENUM_FLAG_OPERATORS(MatchFlags);
 
 class CustomTexManager;
+struct Material;
 class RendererBase;
 enum class SurfaceFlagBits : u32;
 
@@ -130,13 +134,10 @@ public:
     /// Write any cached resources overlapping the region back to memory (if dirty)
     void FlushRegion(PAddr addr, u32 size, SurfaceId flush_surface = {});
 
-    /// Changes whenever a region becomes dirty (the GPU holds something newer than memory).
-    u64 DirtyGeneration() const noexcept {
-        return dirty_generation;
+    /// Safe to call from any thread.
+    [[nodiscard]] bool MayHaveDirtyData(PAddr addr, u32 size) const {
+        return dirty_pages.MayBeDirty(addr, size);
     }
-
-    /// The widest range around `addr` that holds no dirty region; empty when `addr` is dirty.
-    std::pair<PAddr, PAddr> CleanRangeAround(PAddr addr) const;
 
     /// Mark region as being invalidated by region_owner (nullptr if 3DS memory)
     void InvalidateRegion(PAddr addr, u32 size, SurfaceId region_owner = {});
@@ -147,7 +148,132 @@ public:
     /// Clear all cached resources tracked by this cache manager
     void ClearAll(bool flush);
 
+#ifdef ENABLE_SURFACE_VIEWER
+    void SetDebugTracking(bool enabled);
+
+    /// Returns a copy of the state of every surface in the cache
+    SurfaceCacheDebugInfo GetDebugInfo() const;
+
+    /// Reads back a level of a surface for debugging, at its resolution scale if upscaled is true.
+    /// Fails if the surface at index no longer matches params or cannot be read back.
+    SurfaceDebugImage ReadSurfaceForDebug(u32 index, const SurfaceParams& params, u32 level,
+                                          bool upscaled);
+
+    /// Replaces the texture of a surface with a PNG, as a custom texture does. The PNG has the
+    /// size of the surface, or a larger size with its aspect ratio if upscaled is true. It is kept
+    /// for the guest data of the surface until it is reverted.
+    SurfaceDebugResult ImportSurfaceForDebug(u32 index, const SurfaceParams& params,
+                                             const std::string& path, bool upscaled);
+
+    /// Stops replacing a surface with an imported PNG and reloads it from guest memory.
+    SurfaceDebugResult RevertSurfaceImportForDebug(u32 index, const SurfaceParams& params);
+
+    /// Saves a level of a surface to the custom texture pack of the running title. Saves the
+    /// imported PNG if there is one, and the guest texture otherwise.
+    SurfaceDebugResult SaveSurfaceToPackForDebug(u32 index, const SurfaceParams& params, u32 level);
+#endif
+
+    /// Records how a surface was used in the current frame, while debug tracking is enabled
+    void MarkDebugUsage([[maybe_unused]] SurfaceId surface_id,
+                        [[maybe_unused]] SurfaceUsageBits usage) {
+#ifdef ENABLE_SURFACE_VIEWER
+        if (debug_tracking) [[unlikely]] {
+            RecordDebugUsage(slot_surfaces[surface_id], usage);
+        }
+#endif
+    }
+
+    /// Ends the draw that GetFramebufferSurfaces began in the operation log. Called once the
+    /// draw has invalidated its targets.
+    void EndDebugDraw() {
+#ifdef ENABLE_SURFACE_VIEWER
+        if (debug_draw_scope) [[unlikely]] {
+            debug_draw_scope = false;
+            EndDebugScope(false);
+        }
+#endif
+    }
+
 private:
+    /**
+     * Records an operation in the operation log of the surface viewer while it records. The
+     * operations recorded until the scope closes are nested in it. A lazy scope is recorded only
+     * if something is recorded in it or if it is forced, so that the many calls that do nothing
+     * do not fill the log.
+     */
+    class DebugOpScope {
+    public:
+#ifdef ENABLE_SURFACE_VIEWER
+        DebugOpScope(RasterizerCache& cache_, SurfaceOp op, PAddr start, PAddr end,
+                     Surface* surface = nullptr, Surface* other = nullptr,
+                     SurfaceOpValue value = {}, bool lazy = false)
+            : cache{cache_} {
+            if (cache.debug_tracking) [[unlikely]] {
+                open = cache.BeginDebugScope(op, start, end, surface, other, value, lazy);
+            }
+        }
+        ~DebugOpScope() {
+            if (open) [[unlikely]] {
+                if (expect_success && !succeeded) {
+                    cache.RecordDebugOp(SurfaceOp::NotAccelerated, 0, 0);
+                }
+                cache.EndDebugScope(force);
+            }
+        }
+
+        void Force() {
+            force = true;
+        }
+
+        void ExpectSuccess() {
+            expect_success = true;
+        }
+
+        void Succeed() {
+            succeeded = true;
+        }
+
+    private:
+        RasterizerCache& cache;
+        bool open = false;
+        bool force = false;
+        bool expect_success = false;
+        bool succeeded = false;
+#else
+        DebugOpScope(RasterizerCache&, SurfaceOp, PAddr, PAddr, Surface* = nullptr,
+                     Surface* = nullptr, SurfaceOpValue = {}, bool = false) {}
+        void Force() {}
+        void ExpectSuccess() {}
+        void Succeed() {}
+#endif
+        DebugOpScope(const DebugOpScope&) = delete;
+        DebugOpScope& operator=(const DebugOpScope&) = delete;
+    };
+
+    /// Records an operation in the operation log of the surface viewer, while it records.
+    void RecordDebugOp([[maybe_unused]] SurfaceOp op, [[maybe_unused]] PAddr start,
+                       [[maybe_unused]] PAddr end, [[maybe_unused]] Surface* surface = nullptr,
+                       [[maybe_unused]] Surface* other = nullptr,
+                       [[maybe_unused]] SurfaceOpValue value = {}) {
+#ifdef ENABLE_SURFACE_VIEWER
+        if (debug_tracking) [[unlikely]] {
+            WriteDebugOp(op, start, end, surface, other, value);
+        }
+#endif
+    }
+
+    /// Counts data moved between guest memory and a host texture, and records the operation.
+    /// op is Upload, CustomUpload, Download or FillDownload.
+    void RecordDebugTransfer([[maybe_unused]] SurfaceOp op, [[maybe_unused]] Surface& surface,
+                             [[maybe_unused]] PAddr start, [[maybe_unused]] PAddr end,
+                             [[maybe_unused]] u64 bytes) {
+#ifdef ENABLE_SURFACE_VIEWER
+        if (debug_tracking) [[unlikely]] {
+            CountDebugTransfer(op, surface, start, end, bytes);
+        }
+#endif
+    }
+
     /// Iterate over all page indices in a range
     template <typename Func>
     void ForEachPage(PAddr addr, std::size_t size, Func&& func) {
@@ -173,6 +299,9 @@ private:
     SurfaceId FindMatch(const SurfaceParams& params, ScaleMatch match_scale_type,
                         std::optional<SurfaceInterval> validate_interval = std::nullopt);
 
+    /// Queues a surface for deletion. It can be recycled until the garbage collector deletes it.
+    void SentenceSurface(SurfaceId surface_id);
+
     /// Unregisters sentenced surfaces that have surpassed the destruction threshold.
     void RunGarbageCollector();
 
@@ -185,6 +314,20 @@ private:
     /// Computes the hash of the provided texture data.
     u64 ComputeHash(const SurfaceParams& load_info, std::span<u8> upload_data);
 
+    u64 ComputeHash(const SurfaceParams& load_info, std::span<u8> upload_data, bool use_new_hash);
+
+    void ReplaceWithMaterial(SurfaceId surface_id, Material* material, u32 level,
+                             bool generate_mipmaps);
+
+#ifdef ENABLE_SURFACE_VIEWER
+    /// Finds the surface at index for a debugging action. Sets error if it changed since the
+    /// snapshot that gave params.
+    Surface* FindSurfaceForDebug(u32 index, const SurfaceParams& params, std::string& error);
+
+    /// Reads back a level of an upscaled color surface at its resolution scale
+    SurfaceDebugImage ReadScaledSurfaceForDebug(Surface& surface, u32 level);
+#endif
+
     /// Update surface's texture for given region when necessary
     void ValidateSurface(SurfaceId surface, PAddr addr, u32 size);
 
@@ -195,7 +338,7 @@ private:
     bool UploadCustomSurface(SurfaceId surface_id, SurfaceInterval interval);
 
     /// Copies pixel data in interval from the host GPU surface to the guest VRAM
-    void DownloadSurface(Surface& surface, SurfaceInterval interval, bool allow_delayed = false);
+    void DownloadSurface(Surface& surface, SurfaceInterval interval);
 
     /// Downloads a fill surface to guest VRAM
     void DownloadFillSurface(Surface& surface, SurfaceInterval interval);
@@ -203,6 +346,13 @@ private:
     /// Attempt to find a reinterpretable surface in the cache and use it to copy for validation
     bool ValidateByReinterpretation(Surface& surface, SurfaceParams params,
                                     const SurfaceInterval& interval);
+
+    /// Performs a texture copy whose source is a memory fill as a clear of the destination
+    bool TextureCopyFromFill(const SurfaceParams& src_params, PAddr output_addr, u32 output_width,
+                             u32 output_gap, u32 input_stride);
+
+    /// Copies on the GPU from the dirty owner of a region that aliases it at another stride/format
+    bool ValidateByAliasing(Surface& surface, const SurfaceParams& params);
 
     /// Create a new surface
     SurfaceId CreateSurface(const SurfaceParams& params, const SurfaceFlagBits& initial_flags = {});
@@ -219,7 +369,53 @@ private:
     /// Increase/decrease the number of surface in pages touching the specified region
     void UpdatePagesCachedCount(PAddr addr, u32 size, int delta);
 
+    /// Records how a surface was used in the current frame, while debug tracking is enabled
+    void MarkDebugUsage([[maybe_unused]] Surface& surface,
+                        [[maybe_unused]] SurfaceUsageBits usage) {
+#ifdef ENABLE_SURFACE_VIEWER
+        if (debug_tracking) [[unlikely]] {
+            RecordDebugUsage(surface, usage);
+        }
+#endif
+    }
+
+#ifdef ENABLE_SURFACE_VIEWER
+    void RecordDebugUsage(Surface& surface, SurfaceUsageBits usage);
+
+    /// Describes a surface for the operation log, giving it a unique ID if it has none
+    SurfaceOpSurface DescribeForDebugOp(Surface* surface);
+
+    void WriteOpenDebugScopes(SurfaceOpLog& log);
+
+    /// Appends an operation to the log, after the scopes it is nested in
+    void WriteDebugOp(SurfaceOp op, PAddr start, PAddr end, Surface* surface, Surface* other,
+                      SurfaceOpValue value);
+
+    /// Opens a scope of the operation log. Returns false if the log is not recording.
+    bool BeginDebugScope(SurfaceOp op, PAddr start, PAddr end, Surface* surface, Surface* other,
+                         SurfaceOpValue value, bool lazy);
+
+    /// Closes the innermost scope, recording it if it is forced and was not recorded yet
+    void EndDebugScope(bool force);
+
+    void CountDebugTransfer(SurfaceOp op, Surface& surface, PAddr start, PAddr end, u64 bytes);
+
+    /// Returns true for the placeholder surfaces bound in place of missing textures
+    static bool IsNullSurface(SurfaceId surface_id) {
+        return surface_id == NULL_SURFACE_ID || surface_id == NULL_SURFACE_CUBE_ID;
+    }
+#endif
+
 private:
+    /// Frames a sentenced surface is kept for recycling after the runtime is done with it.
+    static constexpr u64 RECYCLE_FRAMES = 9;
+
+    struct SentencedSurface {
+        SurfaceId surface_id;
+        u64 resource_tick; ///< Runtime resource tick when the surface was sentenced.
+        u64 frame;         ///< Renderer frame when the surface was sentenced.
+    };
+
     Memory::MemorySystem& memory;
     CustomTexManager& custom_tex_manager;
     Runtime& runtime;
@@ -229,40 +425,34 @@ private:
     tsl::robin_pg_map<u64, std::vector<SurfaceId>, Common::IdentityHash<u64>> page_table;
     std::unordered_map<FramebufferParams, FramebufferId> framebuffers;
     std::unordered_map<SamplerParams, SamplerId> samplers;
-    std::list<std::pair<SurfaceId, u64>> sentenced;
+    std::list<SentencedSurface> sentenced;
     Common::SlotVector<Surface> slot_surfaces;
     Common::SlotVector<Sampler> slot_samplers;
     Common::SlotVector<Framebuffer> slot_framebuffers;
     SurfaceMap dirty_regions;
-    // Starts at a value no other cache instance has used, so a stale copy never matches.
-    static inline u64 dirty_generation_base{};
-    u64 dirty_generation{dirty_generation_base += (u64{1} << 32)};
-
-    /// A region the guest reads back every frame (see DownloadSurface).
-    struct DelayedDownload {
-        u64 last_frame{};
-        u32 streak{};
-        bool pending{};
-        u64 tick{};
-        u32 staging_size{};
-        std::span<u8> mapped{};
-        u32 width{};
-        u32 height{};
-        u32 format{};
-    };
-    std::unordered_map<u64, DelayedDownload> delayed_downloads;
-    /// Small guest reads (see FlushRegion): the last surface one was served a window of,
-    /// and the surfaces whose reader roams too far for a window to be worth it.
-    u64 small_read_frame{};
-    SurfaceId small_read_surface{};
-    std::unordered_set<PAddr> small_read_wide;
-    u64 frame_counter{1};
+    DirtyPageMap dirty_pages;
     PageMap cached_pages;
     u32 resolution_scale_factor;
+    u8 sample_count;
     FramebufferParams fb_params;
     Settings::TextureFilter filter;
     bool dump_textures;
     bool use_custom_textures;
+#ifdef ENABLE_SURFACE_VIEWER
+    struct OpenDebugOp {
+        SurfaceOpRecord record;
+        bool written;
+    };
+
+    bool debug_tracking = false;
+    SurfaceDebugCounters debug_counters;
+    u64 debug_tracking_frame = 0;
+    SurfaceTransferStats debug_transfers;
+    /// Stats of the last frames that moved data, oldest first, the current frame last.
+    std::deque<SurfaceTransferStats> debug_transfer_history;
+    std::vector<OpenDebugOp> debug_scopes; ///< Open scopes of the operation log, outermost first.
+    bool debug_draw_scope = false;
+#endif
 };
 
 } // namespace VideoCore

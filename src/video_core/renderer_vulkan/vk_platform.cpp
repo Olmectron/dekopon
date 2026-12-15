@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Refer to the misc/licenses/gplv2.txt file included.
 
 // Include the vulkan platform specific header
 #if defined(ANDROID)
@@ -30,7 +30,7 @@
 #include "core/frontend/emu_window.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
 #include <cstdlib>
 #if defined(__SWITCH2__)
 // OunceVK is linked statically and exports the standard Vulkan loader entry.
@@ -114,7 +114,13 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL DebugReportCallback(vk::DebugReportFlagsEX
 
 std::shared_ptr<Common::DynamicLibrary> OpenLibrary(
     [[maybe_unused]] Frontend::GraphicsContext* context) {
-#ifdef __SWITCH__
+#if defined(__SWITCH2__)
+    auto library = std::make_shared<Common::DynamicLibrary>();
+    if (!library->Load("libouncevk.so.1")) {
+        LOG_CRITICAL(Render_Vulkan, "Could not open libouncevk.so.1: {}", library->GetLoadError());
+    }
+    return library;
+#elif defined(__SWITCH__)
     return std::make_shared<Common::DynamicLibrary>();
 #else
 #ifdef ANDROID

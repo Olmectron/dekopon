@@ -1,6 +1,6 @@
 // Copyright 2014-2026 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Refer to the misc/licenses/gplv2.txt file included.
 
 #pragma once
 
@@ -90,6 +90,9 @@ public:
 
     /// Notify CPU emulation that page tables have changed
     virtual void SetPageTable(const std::shared_ptr<Memory::PageTable>& page_table) = 0;
+
+    /// Rebuilds any JIT compiled for this page table for a fastmem arena.
+    virtual void RebuildJitFor(const std::shared_ptr<Memory::PageTable>& page_table) {}
 
     /**
      * Set the Program Counter to an address

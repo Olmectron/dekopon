@@ -1,9 +1,10 @@
 // Copyright 2016-2026 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Refer to the misc/licenses/gplv2.txt file included.
 
 #include <csignal>
 #include <cstring>
+#include <new>
 #include <dynarmic/interface/A32/a32.h>
 #include <dynarmic/interface/optimization_flags.h>
 #include "common/stall_watch.h"
@@ -373,6 +374,9 @@ std::shared_ptr<Memory::PageTable> ARM_Dynarmic::GetPageTable() const {
 }
 
 void ARM_Dynarmic::SetPageTable(const std::shared_ptr<Memory::PageTable>& page_table) {
+    if (jit && page_table == current_page_table) {
+        return;
+    }
     current_page_table = page_table;
     ThreadContext ctx{};
     if (jit) {
@@ -389,6 +393,38 @@ void ARM_Dynarmic::SetPageTable(const std::shared_ptr<Memory::PageTable>& page_t
     LoadContext(ctx);
 
     PruneStaleJits();
+}
+
+void ARM_Dynarmic::RebuildJitFor(const std::shared_ptr<Memory::PageTable>& page_table) {
+    const auto matches = [&](const std::weak_ptr<Memory::PageTable>& key) {
+        return key.lock() == page_table;
+    };
+    ThreadContext ctx{};
+    bool was_current = false;
+    for (const auto& [key, owned] : jits) {
+        if (owned.get() == jit && matches(key)) {
+            SaveContext(ctx);
+            was_current = true;
+        }
+    }
+    std::size_t dropped = 0;
+    for (auto it = jits.begin(); it != jits.end();) {
+        if (matches(it->first)) {
+            it = jits.erase(it);
+            ++dropped;
+        } else {
+            ++it;
+        }
+    }
+    if (dropped == 0) {
+        return;
+    }
+    LOG_INFO(Core_ARM11, "Rebuilt {} JIT(s) on core {} for fastmem", dropped, GetID());
+    if (was_current) {
+        jit = nullptr;
+        SetPageTable(page_table);
+        LoadContext(ctx);
+    }
 }
 
 // Drop JITs whose process has died.
@@ -475,8 +511,24 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
     config.global_monitor = &exclusive_monitor.monitor;
 
 #ifdef __SWITCH__
-    config.code_cache_size = 48 * 1024 * 1024;
+    constexpr std::size_t MiB = 1024 * 1024;
+    if (!current_page_table) {
+        config.code_cache_size = 8 * MiB;
+    } else {
+        config.code_cache_size = (GetID() == 0 ? 128 : 48) * MiB;
+    }
     config.code_cache_full_callback = [this] { OnCacheDrop(); };
+    config.reuse_invalidated_blocks = true;
+
+    if (config.code_cache_size > 48 * MiB) {
+        try {
+            return std::make_unique<Dynarmic::A32::Jit>(config);
+        } catch (const std::bad_alloc&) {
+            LOG_WARNING(Core_ARM11, "Not enough memory for a {} MiB code cache.",
+                        config.code_cache_size / MiB);
+            config.code_cache_size = 48 * MiB;
+        }
+    }
 #endif
 
     return std::make_unique<Dynarmic::A32::Jit>(config);

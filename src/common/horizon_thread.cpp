@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: Azahar Emulator Project
 // Copyright(c) 2026: PalindromicBreadLoaf(palindromicbreadloaf@tuta.com)
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "common/horizon_thread.h"
 
@@ -73,12 +73,37 @@ std::uint64_t GetAllowedCoreMask() {
     return allowed_cores;
 }
 
+std::vector<std::uint32_t> SupportCores() {
+#ifdef __SWITCH2__
+    return {CoreSupportA, CoreSupportB, CoreFrontend};
+#else
+    return {CoreFrontend};
+#endif
+}
+
 bool PinAsyncGpuThread() {
+#ifdef __SWITCH2__
+    return PinCurrentThreadPreferred({CoreGpu, CoreFrontend});
+#else
     return PinCurrentThread(CoreFrontend);
+#endif
+}
+
+bool PinShaderWorkerThread() {
+#ifdef __SWITCH2__
+    return PinGraphicsSupportThread();
+#else
+    return PinCurrentThreadAffinity(CoreAudio, (1ULL << CoreAudio) | (1ULL << CoreFrontend));
+#endif
 }
 
 bool PinGraphicsSupportThread() {
+#ifdef __SWITCH2__
+    return PinCurrentThreadAffinity(CoreSupportA, (1ULL << CoreSupportA) | (1ULL << CoreSupportB) |
+                                                      (1ULL << CoreFrontend));
+#else
     return PinCurrentThread(CoreFrontend);
+#endif
 }
 
 std::int32_t GetCurrentThreadCore() {
@@ -116,7 +141,15 @@ bool PinCurrentThreadAffinity(std::int32_t, std::uint64_t) {
     return false;
 }
 
+std::vector<std::uint32_t> SupportCores() {
+    return {};
+}
+
 bool PinAsyncGpuThread() {
+    return false;
+}
+
+bool PinShaderWorkerThread() {
     return false;
 }
 

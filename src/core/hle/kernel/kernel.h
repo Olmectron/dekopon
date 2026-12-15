@@ -1,10 +1,10 @@
 // Copyright 2014-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 // PPSSPP Project
 // Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Refer to the misc/licenses/gplv2.txt file included.
 
 #pragma once
 
@@ -317,10 +317,10 @@ public:
     }
 
     std::shared_ptr<Process> GetCurrentProcess() const;
-    void SetCurrentProcess(std::shared_ptr<Process> process);
+    void SetCurrentProcess(const std::shared_ptr<Process>& process);
     void SetCurrentProcessForCPU(std::shared_ptr<Process> process, u32 core_id);
 
-    void SetCurrentMemoryPageTable(std::shared_ptr<Memory::PageTable> page_table);
+    void SetCurrentMemoryPageTable(const std::shared_ptr<Memory::PageTable>& page_table);
 
     void SetCPUs(std::vector<std::shared_ptr<Core::ARM_Interface>> cpu);
 
@@ -339,8 +339,10 @@ public:
 
     SharedPage::Handler& GetSharedPageHandler();
     const SharedPage::Handler& GetSharedPageHandler() const;
+    MemoryRef GetSharedPageMemoryRef(u64 offset);
 
     ConfigMem::Handler& GetConfigMemHandler();
+    MemoryRef GetConfigMemMemoryRef(u64 offset);
 
     IPCDebugger::Recorder& GetIPCRecorder();
     const IPCDebugger::Recorder& GetIPCRecorder() const;

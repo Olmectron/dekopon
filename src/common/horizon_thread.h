@@ -1,17 +1,27 @@
 // SPDX-FileCopyrightText: Azahar Emulator Project
 // Copyright(c) 2026: PalindromicBreadLoaf(palindromicbreadloaf@tuta.com)
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
 
 #include <cstdint>
 #include <initializer_list>
+#include <vector>
 
 namespace Common::Horizon {
 
 inline constexpr std::uint32_t CoreFrontend = 0; // Main thread, GPU support, shader compilation.
 inline constexpr std::uint32_t CoreAudio = 1;    // Audio output.
 inline constexpr std::uint32_t CoreEmu = 2;      // Emulation thread.
+
+#ifdef __SWITCH2__
+// Switch 2 cores go wee
+inline constexpr std::uint32_t CoreGpu = 3;
+inline constexpr std::uint32_t CoreSupportA = 4;
+inline constexpr std::uint32_t CoreSupportB = 5;
+#endif
+
+std::vector<std::uint32_t> SupportCores();
 
 // Pins the calling thread to `core_id`.
 bool PinCurrentThread(std::uint32_t core_id);
@@ -27,9 +37,12 @@ bool PinCurrentThreadPreferred(std::initializer_list<std::uint32_t> preferred);
 // used instead.
 bool PinCurrentThreadAffinity(std::int32_t preferred_core, std::uint64_t affinity_mask);
 
-// Pins the async GPU thread. Core 2 belongs to the guest JIT and core 1 to audio, so the second
-// heavy thread takes the otherwise idle main thread.
+// Pins the async GPU thread. Core 2 belongs to the guest JIT and core 1 to audio, so on Switch 1
+// the second heavy thread takes the otherwise idle main thread.
 bool PinAsyncGpuThread();
+
+// Pins the deko3d shader compile worker off the GPU core.
+bool PinShaderWorkerThread();
 
 // Pins a Vulkan support thread.
 bool PinGraphicsSupportThread();

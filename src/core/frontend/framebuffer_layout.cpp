@@ -1,6 +1,6 @@
 // Copyright 2016-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #include <algorithm>
 #include <cmath>
@@ -23,6 +23,42 @@ u32 FramebufferLayout::GetScalingRatio() const {
     } else {
         return static_cast<u32>(((top_screen.GetWidth() - 1) / Core::kScreenTopHeight) + 1);
     }
+}
+
+bool FramebufferLayout::IsWithinTouchscreen(unsigned framebuffer_x, unsigned framebuffer_y) const {
+    if (!bottom_screen_enabled) {
+        return false;
+    }
+
+    if (framebuffer_x > width / 2 &&
+        render_3d_mode == Settings::StereoRenderOption::SideBySideFull) {
+        framebuffer_x = static_cast<unsigned>(framebuffer_x - width / 2);
+    }
+
+    // clang-format off
+    // ^- clang-format makes this code look REALLY ugly
+    if (render_3d_mode == Settings::StereoRenderOption::SideBySide) {
+        return (framebuffer_y >= bottom_screen.top &&
+                framebuffer_y < bottom_screen.bottom &&
+                ((framebuffer_x >= bottom_screen.left / 2 &&
+                  framebuffer_x < bottom_screen.right / 2) ||
+                 (framebuffer_x >= (bottom_screen.left / 2) + (width / 2) &&
+                  framebuffer_x < (bottom_screen.right / 2) + (width / 2))));
+    } else if (render_3d_mode == Settings::StereoRenderOption::CardboardVR) {
+        return (framebuffer_y >= bottom_screen.top &&
+                framebuffer_y < bottom_screen.bottom &&
+                ((framebuffer_x >= bottom_screen.left &&
+                  framebuffer_x < bottom_screen.right) ||
+                 (framebuffer_x >= cardboard.bottom_screen_right_eye + (width / 2) &&
+                  framebuffer_x < cardboard.bottom_screen_right_eye +
+                                      bottom_screen.GetWidth() + (width / 2))));
+    } else {
+        return (framebuffer_y >= bottom_screen.top &&
+                framebuffer_y < bottom_screen.bottom &&
+                framebuffer_x >= bottom_screen.left &&
+                framebuffer_x < bottom_screen.right);
+    }
+    // clang-format on
 }
 
 // Finds the largest size subrectangle contained in window area that is confined to the aspect ratio
@@ -56,7 +92,10 @@ static Common::Rectangle<T> MaxRectangle(Common::Rectangle<T> bounding_window,
 }
 
 FramebufferLayout DefaultFrameLayout(u32 width, u32 height, bool swapped, bool upright) {
-    return LargeFrameLayout(width, height, swapped, upright, 1.0f,
+    const float scale_factor =
+        upright && Settings::values.upright_equal_width.GetValue() ? (swapped ? 1.25f : 0.8f)
+                                                                  : 1.0f;
+    return LargeFrameLayout(width, height, swapped, upright, scale_factor,
                             Settings::SmallScreenPosition::BelowLarge);
 }
 

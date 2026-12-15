@@ -14,6 +14,11 @@ set(HASH_FILES
     "${VIDEO_CORE}/renderer_vulkan/vk_shader_util.h"
     "${VIDEO_CORE}/renderer_vulkan/vk_shader_disk_cache.cpp"
     "${VIDEO_CORE}/renderer_vulkan/vk_shader_disk_cache.h"
+    "${VIDEO_CORE}/renderer_vulkan/vk_pipeline_cache.cpp"
+    "${VIDEO_CORE}/renderer_vulkan/vk_pipeline_cache.h"
+    "${VIDEO_CORE}/renderer_deko3d/dk_disk_cache.cpp"
+    "${VIDEO_CORE}/renderer_deko3d/dk_rasterizer.cpp"
+    "${VIDEO_CORE}/renderer_deko3d/dk_shader_compiler.cpp"
     "${VIDEO_CORE}/shader/generator/glsl_fs_shader_gen.cpp"
     "${VIDEO_CORE}/shader/generator/glsl_fs_shader_gen.h"
     "${VIDEO_CORE}/shader/generator/glsl_shader_decompiler.cpp"
@@ -45,5 +50,12 @@ foreach (F IN LISTS HASH_FILES)
     file(READ ${F} TMP)
     set(COMBINED "${COMBINED}${TMP}")
 endforeach()
+# The free camera option changes the shaders, but not the sources, so hash as well.
+if (ENABLE_FREECAM)
+    set(COMBINED "${COMBINED}ENABLE_FREECAM")
+endif()
+if (OUNCE)
+    set(COMBINED "${COMBINED}OUNCE_UAM2RT")
+endif()
 string(MD5 SHADER_CACHE_VERSION "${COMBINED}")
 configure_file("${CMAKE_SOURCE_DIR}/src/common/scm_rev.cpp.in" "scm_rev.cpp" @ONLY)

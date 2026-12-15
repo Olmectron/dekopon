@@ -1,12 +1,15 @@
 // Copyright 2015-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <functional>
+#include <optional>
 #include "common/common_types.h"
+#include "video_core/rasterizer_cache/surface_debug.h"
 
 namespace Pica {
 struct OutputVertex;
@@ -40,21 +43,19 @@ public:
     /// Draw the current batch of triangles
     virtual void DrawTriangles() = 0;
 
+    virtual void BeginCommandList() {}
+
     /// Notify rasterizer that all caches should be flushed to 3DS memory
     virtual void FlushAll() = 0;
 
     /// Notify rasterizer that any caches of the specified region should be flushed to 3DS memory
     virtual void FlushRegion(PAddr addr, u32 size) = 0;
 
-    /// Lets the caller skip FlushRegion for reads it already knows have nothing to flush.
-    /// `generation` changes whenever any region becomes dirty; [lower, upper) is the widest
-    /// range around `addr` with nothing dirty. Returns false when not supported.
-    virtual bool GetCleanRange([[maybe_unused]] PAddr addr, [[maybe_unused]] PAddr& lower,
-                               [[maybe_unused]] PAddr& upper, [[maybe_unused]] u64& generation) {
-        return false;
-    }
-    virtual u64 DirtyGeneration() {
-        return 0;
+    /// False only if no GPU-written data in the region is waiting to be flushed.
+    /// Must be safe to call from any thread.
+    [[nodiscard]] virtual bool MayHaveDirtyData([[maybe_unused]] PAddr addr,
+                                                [[maybe_unused]] u32 size) const {
+        return true;
     }
 
     /// Notify rasterizer that any caches of the specified region should be invalidated
@@ -96,6 +97,54 @@ public:
     /// Writes out whatever the renderer keeps on disk between runs, reporting progress.
     /// Meant to be called when a game is closed, while frames can still be presented.
     virtual void SaveDiskResources([[maybe_unused]] const DiskResourceLoadCallback& callback) {}
+#ifdef ENABLE_FREECAM
+    virtual void SetFreeCam([[maybe_unused]] const std::array<f32, 16>& matrix,
+                            [[maybe_unused]] bool skip_2d) {}
+#endif
+
+    /// Returns true when the emulator crashed the last time it loaded the disk resources of the
+    /// title, so loading them again may crash it again.
+    virtual bool DiskResourcesLoadCrashed([[maybe_unused]] u64 title_id) {
+        return false;
+    }
+
+#ifdef ENABLE_SURFACE_VIEWER
+    virtual void SetSurfaceDebugTracking([[maybe_unused]] bool enabled) {}
+
+    /// Returns a copy of the state of the surface cache, if the rasterizer has one
+    virtual std::optional<SurfaceCacheDebugInfo> GetSurfaceDebugInfo() {
+        return std::nullopt;
+    }
+
+    /// Reads back a level of a cached surface for debugging, at its resolution scale if upscaled
+    virtual SurfaceDebugImage ReadSurfaceForDebug([[maybe_unused]] u32 index,
+                                                  [[maybe_unused]] const SurfaceParams& params,
+                                                  [[maybe_unused]] u32 level,
+                                                  [[maybe_unused]] bool upscaled) {
+        return {.error = "The renderer has no surface cache"};
+    }
+
+    /// Replaces the texture of a cached surface with a PNG, for debugging
+    virtual SurfaceDebugResult ImportSurfaceForDebug([[maybe_unused]] u32 index,
+                                                     [[maybe_unused]] const SurfaceParams& params,
+                                                     [[maybe_unused]] const std::string& path,
+                                                     [[maybe_unused]] bool upscaled) {
+        return {.error = "The renderer has no surface cache"};
+    }
+
+    /// Stops replacing a cached surface with an imported PNG
+    virtual SurfaceDebugResult RevertSurfaceImportForDebug(
+        [[maybe_unused]] u32 index, [[maybe_unused]] const SurfaceParams& params) {
+        return {.error = "The renderer has no surface cache"};
+    }
+
+    /// Saves a level of a cached surface to the custom texture pack of the running title
+    virtual SurfaceDebugResult SaveSurfaceToPackForDebug(
+        [[maybe_unused]] u32 index, [[maybe_unused]] const SurfaceParams& params,
+        [[maybe_unused]] u32 level) {
+        return {.error = "The renderer has no surface cache"};
+    }
+#endif
 
     static void SetSwitchDiskResourcesCallback(const DiskResourceLoadCallback& callback) {
         switch_disk_resources_callback = callback;

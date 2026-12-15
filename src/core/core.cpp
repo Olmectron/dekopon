@@ -1,6 +1,6 @@
 // Copyright 2014-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #include <algorithm>
 #include <chrono>
@@ -12,13 +12,18 @@
 #include "audio_core/lle/lle.h"
 #include "common/stall_watch.h"
 #include "common/arch.h"
+#ifdef __SWITCH__
+#include "common/horizon_profiling.h"
+#endif
 #include "common/logging/log.h"
 #include "common/microprofile.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/zone_profiler.h"
+#include "common/tar_file.h"
 #include "core/arm/arm_interface.h"
 #include "core/arm/exclusive_monitor.h"
+#include "core/hle/service/am/am.h"
 #include "core/hle/service/cam/cam.h"
 #include "core/hle/service/hid/hid.h"
 #include "core/hle/service/ir/ir_user.h"
@@ -27,6 +32,9 @@
 #endif
 #ifndef __SWITCH__
 #include "core/arm/dyncom/arm_dyncom.h"
+#endif
+#ifdef HAVE_FASTINTERP
+#include "core/arm/fastinterp/fastinterp.h"
 #endif
 #include "core/cheats/cheats.h"
 #include "core/core.h"
@@ -41,6 +49,7 @@
 #include "core/hle/kernel/ipc_debugger/recorder.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/process.h"
+#include "core/hle/kernel/shared_page.h"
 #include "core/hle/kernel/thread.h"
 #include "core/hle/service/apt/applet_manager.h"
 #include "core/hle/service/apt/apt.h"
@@ -84,11 +93,45 @@ Core::Timing& Global() {
     return System::GetInstance().CoreTiming();
 }
 
-System::System() : movie{*this}, cheat_engine{*this} {}
+System::System() : movie{*this}, cheat_engine{*this} {
+    // Process pending work instead of just sleeping while waiting for the next frame
+    frame_limiter.SetWaitCallback([this](std::chrono::steady_clock::time_point deadline) {
+        ProcessPendingWorkUntil(deadline);
+    });
+
+#ifdef ENABLE_GDBSTUB
+    RegisterWork(WorkPoint::CpuSlice | WorkPoint::FrameLimiterWait, [this] {
+        if (GDBStub::IsServerEnabled()) {
+            GDBStub::HandlePackets(*this);
+        }
+    });
+#endif
+}
 
 System::~System() = default;
 
 MICROPROFILE_DEFINE(Core_RunLoop, "Core", "Run loop", MP_RGB(120, 120, 120));
+
+/**
+ * Executes the thread currently scheduled on the given core. Runs a full slice when tight_loop is
+ * set, a single instruction otherwise, or a single instruction if a debugger asked to step it.
+ */
+static void ExecuteCore(ARM_Interface& core, Kernel::Thread* thread, bool tight_loop) {
+#ifdef ENABLE_GDBSTUB
+    if (thread->gdb_single_step) [[unlikely]] {
+        // Keep a reference to the thread in case it just exits.
+        const auto thread_ref = Kernel::SharedFrom(thread);
+        core.Step();
+        GDBStub::OnSingleStepComplete(thread);
+        return;
+    }
+#endif
+    if (tight_loop) {
+        core.Run();
+    } else {
+        core.Step();
+    }
+}
 
 System::ResultStatus System::RunLoop(bool tight_loop) {
     status = ResultStatus::Success;
@@ -108,9 +151,10 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
         for (auto& cpu_core : cpu_cores) {
             cpu_core->ClearBreakFlag();
         }
-        GDBStub::HandlePacket(*this);
     }
 #endif
+
+    ProcessPendingWork(WorkPoint::CpuSlice);
 
     Signal signal{Signal::None};
     u32 param{};
@@ -254,16 +298,13 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
             running_core = current_core_to_execute;
             kernel->SetRunningCPU(running_core);
         }
-        if (kernel->GetCurrentThreadManager().GetCurrentThread() == nullptr) {
+        Kernel::Thread* thread = kernel->GetCurrentThreadManager().GetCurrentThread();
+        if (thread == nullptr) {
             LOG_TRACE(Core_ARM11, "Core {} idling", current_core_to_execute->GetID());
             current_core_to_execute->GetTimer().Idle();
             PrepareReschedule();
         } else {
-            if (tight_loop) {
-                current_core_to_execute->Run();
-            } else {
-                current_core_to_execute->Step();
-            }
+            ExecuteCore(*current_core_to_execute, thread, tight_loop);
         }
         Reschedule();
     } else {
@@ -277,6 +318,14 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
             cpu_core->GetTimer().Advance();
             cpu_core->PrepareReschedule();
             kernel->GetThreadManager(cpu_core->GetID()).Reschedule();
+            // CPU needs to wait on GPU here otherwise GPU work could be delivered late
+            if (gpu && gpu->HasPendingAsyncWork() &&
+                kernel->GetCurrentThreadManager().GetCurrentThread() == nullptr) {
+                gpu->WaitIdle();
+                cpu_core->GetTimer().Advance();
+                cpu_core->PrepareReschedule();
+                kernel->GetThreadManager(cpu_core->GetID()).Reschedule();
+            }
             max_slice = std::min(max_slice, cpu_core->GetTimer().GetMaxSliceLength());
         }
         for (auto& cpu_core : cpu_cores) {
@@ -288,18 +337,15 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
             kernel->SetRunningCPU(running_core);
             // If we don't have a currently active thread then don't execute instructions,
             // instead advance to the next event and try to yield to the next thread
-            if (kernel->GetCurrentThreadManager().GetCurrentThread() == nullptr) {
+            Kernel::Thread* thread = kernel->GetCurrentThreadManager().GetCurrentThread();
+            if (thread == nullptr) {
                 LOG_TRACE(Core_ARM11, "Core {} idling", cpu_core->GetID());
                 cpu_core->GetTimer().Idle();
                 PrepareReschedule();
             } else {
                 // In the rare case the break flag is set (due to exception thrown)
                 // there is probably no need to adjust the timer accordingly.
-                if (tight_loop) {
-                    cpu_core->Run();
-                } else {
-                    cpu_core->Step();
-                }
+                ExecuteCore(*cpu_core, thread, tight_loop);
             }
             max_slice = cpu_core->GetTimer().GetTicks() - start_ticks;
             Reschedule();
@@ -307,6 +353,34 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
     }
 
     return status;
+}
+
+u32 System::RegisterWork(WorkPoint points, std::function<void()> callback) {
+    const u32 id = next_work_id++;
+    registered_work.push_back({id, points, std::move(callback)});
+    return id;
+}
+
+void System::UnregisterWork(u32 id) {
+    std::erase_if(registered_work, [id](const RegisteredWork& work) { return work.id == id; });
+}
+
+void System::ProcessPendingWork(WorkPoint point) {
+    for (const auto& work : registered_work) {
+        if (True(work.points & point)) {
+            work.callback();
+        }
+    }
+}
+
+void System::ProcessPendingWorkUntil(std::chrono::steady_clock::time_point deadline) {
+    do {
+        ProcessPendingWork(WorkPoint::FrameLimiterWait);
+    } while (pending_work_event.WaitUntil(deadline));
+}
+
+void System::NotifyPendingWork() {
+    pending_work_event.Set();
 }
 
 bool System::SendSignal(System::Signal signal, u32 param) {
@@ -461,6 +535,11 @@ System::ResultStatus System::Load(Frontend::EmuWindow& emu_window, const std::st
             apt->GetAppletManager()->SetSysMenuArg(restore_sys_menu_arg.value());
             restore_sys_menu_arg.reset();
         }
+        if (restore_app_jump_parameters.has_value()) {
+            apt->GetAppletManager()->SetApplicationJumpParameters(
+                restore_app_jump_parameters.value());
+            restore_app_jump_parameters.reset();
+        }
         apt->SetWirelessRebootInfoBuffer(restore_wireless_reboot_info);
     }
 
@@ -474,6 +553,8 @@ System::ResultStatus System::Load(Frontend::EmuWindow& emu_window, const std::st
     if (restore_ipc_recorder) {
         kernel->RestoreIPCRecorder(std::move(restore_ipc_recorder));
     }
+
+    LoadAMTitles();
 
     std::shared_ptr<Kernel::Process> process;
     const Loader::ResultStatus load_result{app_loader->Load(process)};
@@ -573,6 +654,10 @@ PerfStats::Results System::GetAndResetPerfStats() {
         return PerfStats::Results{};
     }
     const auto results = perf_stats->GetAndResetStats(timing->GetGlobalTimeUs());
+#ifdef __SWITCH__
+    Common::HorizonProfiling::PublishPerf({static_cast<float>(results.game_fps),
+                                           static_cast<float>(results.emulation_speed)});
+#endif
     LogPerfStats(results);
     return results;
 }
@@ -634,6 +719,26 @@ void System::Reschedule() {
     kernel->GetThreadManager(running_core->GetID()).Reschedule();
 }
 
+void System::LoadAMTitles() {
+    auto am = Service::AM::GetModule(*this);
+    if (!am) {
+        return;
+    }
+    // The bundle of the booted application is registered first, so that its titles take
+    // precedence over the ones of an inserted cartridge bundle.
+    app_loader->LoadBundle();
+    const auto& cartridge = GetCartridge();
+    // TODO(PabloMK7): This path comparation is a weak check but it shouldn't have any side effects.
+    if (!cartridge.empty() && cartridge != app_loader->GetFilePath()) {
+        auto tar = FileUtil::TarArchive::OpenTarArchive(cartridge);
+        if (tar) {
+            tar.reset();
+            am->GetBundleCIAHandler()->RegisterBundle(cartridge);
+        }
+    }
+    am->ScanForAllTitles();
+}
+
 System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
                                   Frontend::EmuWindow* secondary_window,
                                   Kernel::MemoryMode memory_mode, u32 num_cores) {
@@ -682,6 +787,13 @@ System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
         }
         LOG_WARNING(Core, "CPU JIT requested, but Dynarmic not available");
 #endif
+#ifdef HAVE_FASTINTERP
+    } else if (Settings::values.use_fastinterp) {
+        for (u32 i = 0; i < num_cores; ++i) {
+            cpu_cores.push_back(std::make_shared<FastInterp::ARM_FastInterp>(*this, *memory, i,
+                                                                             timing->GetTimer(i)));
+        }
+#endif
     } else {
         for (u32 i = 0; i < num_cores; ++i) {
             cpu_cores.push_back(
@@ -699,18 +811,13 @@ System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
         dsp_core = std::make_unique<AudioCore::DspHle>(*this);
     } else {
         const bool multithread = audio_emulation == Settings::AudioEmulation::LLEMultithreaded;
-        dsp_core = std::make_unique<AudioCore::DspLle>(*this, multithread);
+        dsp_core = std::make_unique<AudioCore::DspLle>(
+            *this, multithread, Settings::values.enable_dsp_lle_jit.GetValue());
     }
 
     dsp_core->SetSink(Settings::values.output_type.GetValue(),
                       Settings::values.output_device.GetValue());
     dsp_core->EnableStretching(Settings::values.enable_audio_stretching.GetValue());
-
-#ifdef ENABLE_SCRIPTING
-    if (Settings::values.enable_rpc_server.GetValue()) {
-        rpc_server = std::make_unique<RPC::Server>(*this);
-    }
-#endif
 
     service_manager = std::make_unique<Service::SM::ServiceManager>(*this);
     archive_manager = std::make_unique<Service::FS::ArchiveManager>(*this);
@@ -747,6 +854,13 @@ System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
     LOG_DEBUG(Core, "Initialized OK");
 
     is_powered_on = true;
+
+#ifdef ENABLE_SCRIPTING
+    // Started last and stopped first in Shutdown, so requests never see a partially built system
+    if (Settings::values.enable_rpc_server.GetValue()) {
+        rpc_server = std::make_unique<RPC::Server>(*this);
+    }
+#endif
 
     return ResultStatus::Success;
 }
@@ -841,6 +955,11 @@ void System::RegisterImageInterface(std::shared_ptr<Frontend::ImageInterface> im
 
 void System::Shutdown(bool is_deserializing) {
 
+#ifdef ENABLE_SCRIPTING
+    // Stop the RPC server before anything its requests may touch is torn down
+    rpc_server.reset();
+#endif
+
     // Shutdown emulation session
     is_powered_on = false;
 
@@ -856,9 +975,6 @@ void System::Shutdown(bool is_deserializing) {
         app_loader.reset();
     }
     custom_tex_manager.reset();
-#ifdef ENABLE_SCRIPTING
-    rpc_server.reset();
-#endif
     archive_manager.reset();
     service_manager.reset();
     dsp_core.reset();
@@ -893,6 +1009,7 @@ void System::Reset() {
     if (auto apt = Service::APT::GetModule(*this)) {
         restore_deliver_arg = apt->GetAppletManager()->ReceiveDeliverArg();
         restore_sys_menu_arg = apt->GetAppletManager()->GetSysMenuArg();
+        restore_app_jump_parameters = apt->GetAppletManager()->GetApplicationJumpParameters();
         restore_wireless_reboot_info = apt->GetWirelessRebootInfoBuffer();
     }
     if (auto plg_ldr = Service::PLGLDR::GetService(*this)) {
@@ -938,6 +1055,8 @@ void System::ApplySettings() {
         dsp_core->SetSink(Settings::values.output_type.GetValue(),
                           Settings::values.output_device.GetValue());
         dsp_core->EnableStretching(Settings::values.enable_audio_stretching.GetValue());
+        kernel->GetSharedPageHandler().SetHeadphonesConnected(
+            Settings::values.simulate_headphones_plugged.GetValue());
 
         auto hid = Service::HID::GetModule(*this);
         if (hid) {
@@ -1019,11 +1138,6 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
     }
     ar & num_cores;
 
-    // TODO(PabloMK7): Figure out why this is the case
-    if (!lle_modules.empty()) {
-        throw std::runtime_error("Savestates are not supported with LLE modules enabled");
-    }
-
     ar & lle_modules;
     Kernel::MemoryMode mem_mode{};
     if (!Archive::is_loading::value) {
@@ -1064,6 +1178,20 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
     ar&* gpu.get();
     ar & movie;
 
+    if (Archive::is_loading::value && app_loader) {
+        u64 program_id = 0;
+        app_loader->ReadProgramId(program_id);
+        for (const auto& process : kernel->GetProcessList()) {
+            if (process->codeset && process->codeset->program_id == program_id) {
+                memory->EnableFastmem(*process->vm_manager.page_table);
+                for (auto& cpu_core : cpu_cores) {
+                    cpu_core->RebuildJitFor(process->vm_manager.page_table);
+                }
+                break;
+            }
+        }
+    }
+
     // This needs to be set from somewhere - might as well be here!
     if (Archive::is_loading::value) {
         u32 cheats_pid;
@@ -1074,6 +1202,9 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
         if (Settings::values.custom_textures) {
             custom_tex_manager->FindCustomTextures();
         }
+
+        // The title lists and bundles of AM are not saved, they come from the host files.
+        LoadAMTitles();
 
         // Re-register gpu callback, because gsp service changed after service_manager got
         // serialized

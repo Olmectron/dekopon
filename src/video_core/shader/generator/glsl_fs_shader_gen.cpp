@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #include "video_core/shader/generator/glsl_fs_shader_gen.h"
 
@@ -36,6 +36,19 @@ static bool IsPassThroughTevStage(const Pica::TexturingRegs::TevStageConfig& sta
             stage.GetColorMultiplier() == 1 && stage.GetAlphaMultiplier() == 1);
 }
 
+static bool IsPassThroughTevAlpha(const Pica::TexturingRegs::TevStageConfig& stage) {
+    using TevStageConfig = Pica::TexturingRegs::TevStageConfig;
+    return stage.alpha_op == TevStageConfig::Operation::Replace &&
+           stage.alpha_source1 == TevStageConfig::Source::Previous &&
+           stage.alpha_modifier1 == TevStageConfig::AlphaModifier::SourceAlpha &&
+           stage.GetAlphaMultiplier() == 1;
+}
+
+/// Scale of a lighting LUT (0 to 6 for d0, d1, sp, fr, rr, rg, rb), from the uniforms
+static std::string LutScale(u32 lut) {
+    return fmt::format("lighting_lut_scale[{}].{}", lut / 4, "xyzw"[lut % 4]);
+}
+
 // High precision may or may not be supported in GLES3. If it isn't, use medium precision instead.
 static constexpr char fragment_shader_precision_OES[] = R"(
 #if GL_ES
@@ -66,6 +79,8 @@ struct LightSrc {
     vec3 spot_direction;
     float dist_atten_bias;
     float dist_atten_scale;
+    int dist_atten_enable;
+    int spot_atten_enable;
 };
 layout (binding = 2, std140) uniform fs_data {
     int framebuffer_scale;
@@ -98,6 +113,8 @@ layout (binding = 2, std140) uniform fs_data {
     vec3 tex_lod_bias;
     vec4 tex_border_color[3];
     vec4 blend_color;
+    vec4 lighting_lut_scale[2];
+    vec4 tev_scale[3];
 };
 )";
 
@@ -144,6 +161,12 @@ vec4 secondary_fragment_color = vec4(0.0);
     WriteScissor();
     WriteDepth();
 
+    WriteTextureSamples();
+    const bool early_alpha_test = CanHoistAlphaTest();
+    if (early_alpha_test) {
+        WriteEarlyAlphaTest();
+    }
+
     // Write shader source to emulate all enabled PICA lights
     WriteLighting();
 
@@ -164,8 +187,9 @@ vec4 secondary_fragment_color = vec4(0.0);
         WriteTevStage(index);
     }
 
-    // Append the alpha test condition
-    WriteAlphaTestCondition(config.framebuffer.alpha_test_func);
+    if (!early_alpha_test) {
+        WriteAlphaTestCondition(config.framebuffer.alpha_test_func);
+    }
 
     // Emulate the fog
     switch (config.texture.fog_mode) {
@@ -183,7 +207,10 @@ vec4 secondary_fragment_color = vec4(0.0);
     if (config.framebuffer.shadow_rendering) {
         WriteShadow();
     } else {
-        out += "gl_FragDepth = depth;\n";
+        if (!profile.depth_from_viewport ||
+            config.framebuffer.depthmap_enable == RasterizerRegs::DepthBuffering::WBuffering) {
+            out += "gl_FragDepth = depth;\n";
+        }
         // Round the final fragment color to maintain the PICA's 8 bits of precision
         out += "combiner_output = byteround(combiner_output);\n";
         WriteBlending();
@@ -232,6 +259,103 @@ void FragmentModule::WriteScissor() {
            "gl_FragCoord.y < float(scissor_y2))) discard;\n";
 }
 
+// Each use would otherwise be a separate texture instruction since uam doesn't merge.
+// libuamrt should fix that
+void FragmentModule::WriteTextureSamples() {
+    using Source = Pica::TexturingRegs::TevStageConfig::Source;
+    std::array<bool, 4> used{};
+    for (const auto& raw : config.texture.tev_stages) {
+        const TexturingRegs::TevStageConfig stage = raw;
+        if (IsPassThroughTevStage(stage)) {
+            continue;
+        }
+        for (const Source source : {stage.color_source1.Value(), stage.color_source2.Value(),
+                                    stage.color_source3.Value(), stage.alpha_source1.Value(),
+                                    stage.alpha_source2.Value(), stage.alpha_source3.Value()}) {
+            if (source >= Source::Texture0 && source <= Source::Texture3) {
+                used[static_cast<u32>(source) - static_cast<u32>(Source::Texture0)] = true;
+            }
+        }
+    }
+    for (u32 unit = 0; unit < used.size(); ++unit) {
+        if (used[unit]) {
+            out += fmt::format("vec4 texcolor{0} = sampleTexUnit{0}();\n", unit);
+        }
+    }
+}
+
+// Fragments that fail the alpha test can skip the lighting maths when the TEV alpha chain reads
+// nothing lighting or a colour channel could have produced.
+bool FragmentModule::CanHoistAlphaTest() const {
+    using Source = Pica::TexturingRegs::TevStageConfig::Source;
+    using AlphaModifier = Pica::TexturingRegs::TevStageConfig::AlphaModifier;
+    using Operation = Pica::TexturingRegs::TevStageConfig::Operation;
+    if (!config.lighting.enable ||
+        config.framebuffer.alpha_test_func == FramebufferRegs::CompareFunc::Always) {
+        return false;
+    }
+    for (u32 index = 0; index < config.texture.tev_stages.size(); ++index) {
+        const TexturingRegs::TevStageConfig stage = config.texture.tev_stages[index];
+        if (IsPassThroughTevStage(stage)) {
+            continue;
+        }
+        if (stage.color_op == Operation::Dot3_RGBA) {
+            return false;
+        }
+        const std::array<std::pair<Source, AlphaModifier>, 3> inputs{{
+            {stage.alpha_source1, stage.alpha_modifier1},
+            {stage.alpha_source2, stage.alpha_modifier2},
+            {stage.alpha_source3, stage.alpha_modifier3},
+        }};
+        for (auto [source, modifier] : inputs) {
+            if (index == 0 && source == Source::Previous) {
+                source = stage.alpha_source3;
+            }
+            if (source == Source::PrimaryFragmentColor ||
+                source == Source::SecondaryFragmentColor) {
+                return false;
+            }
+            const bool reads_alpha = modifier == AlphaModifier::SourceAlpha ||
+                                     modifier == AlphaModifier::OneMinusSourceAlpha;
+            if (!reads_alpha && (source == Source::Previous || source == Source::PreviousBuffer)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+void FragmentModule::WriteEarlyAlphaTest() {
+    out += "{\n"
+           "vec4 combiner_buffer = vec4(0.0);\n"
+           "vec4 next_combiner_buffer = tev_combiner_buffer_color;\n"
+           "vec4 combiner_output = vec4(0.0);\n"
+           "float alpha_results_1 = 0.0;\n"
+           "float alpha_results_2 = 0.0;\n"
+           "float alpha_results_3 = 0.0;\n";
+    for (u32 index = 0; index < config.texture.tev_stages.size(); ++index) {
+        const TexturingRegs::TevStageConfig stage = config.texture.tev_stages[index];
+        if (!IsPassThroughTevAlpha(stage)) {
+            out += "alpha_results_1 = ";
+            AppendAlphaModifier(stage.alpha_modifier1, stage.alpha_source1, index);
+            out += ";\nalpha_results_2 = ";
+            AppendAlphaModifier(stage.alpha_modifier2, stage.alpha_source2, index);
+            out += ";\nalpha_results_3 = ";
+            AppendAlphaModifier(stage.alpha_modifier3, stage.alpha_source3, index);
+            out += ";\ncombiner_output.a = clamp(byteround(";
+            AppendAlphaCombiner(stage.alpha_op);
+            out += fmt::format(") * tev_scale[{}].{}, 0.0, 1.0);\n", index / 2,
+                               index % 2 == 0 ? 'y' : 'w');
+        }
+        out += "combiner_buffer = next_combiner_buffer;\n";
+        if (config.TevStageUpdatesCombinerBufferAlpha(index)) {
+            out += "next_combiner_buffer.a = combiner_output.a;\n";
+        }
+    }
+    WriteAlphaTestCondition(config.framebuffer.alpha_test_func);
+    out += "}\n";
+}
+
 std::string FragmentModule::GetSource(Pica::TexturingRegs::TevStageConfig::Source source,
                                       u32 tev_index) {
     using Source = Pica::TexturingRegs::TevStageConfig::Source;
@@ -243,13 +367,13 @@ std::string FragmentModule::GetSource(Pica::TexturingRegs::TevStageConfig::Sourc
     case Source::SecondaryFragmentColor:
         return "secondary_fragment_color";
     case Source::Texture0:
-        return "sampleTexUnit0()";
+        return "texcolor0";
     case Source::Texture1:
-        return "sampleTexUnit1()";
+        return "texcolor1";
     case Source::Texture2:
-        return "sampleTexUnit2()";
+        return "texcolor2";
     case Source::Texture3:
-        return "sampleTexUnit3()";
+        return "texcolor3";
     case Source::PreviousBuffer:
         return "combiner_buffer";
     case Source::Constant:
@@ -451,9 +575,15 @@ void FragmentModule::WriteTevStage(u32 index) {
         AppendColorCombiner(stage.color_op);
         out += ");\n";
 
+        // Previous alpha is already rounded and clamped.
+        const bool alpha_pass_through =
+            stage.color_op != Pica::TexturingRegs::TevStageConfig::Operation::Dot3_RGBA &&
+            IsPassThroughTevAlpha(stage);
         if (stage.color_op == Pica::TexturingRegs::TevStageConfig::Operation::Dot3_RGBA) {
             // result of Dot3_RGBA operation is also placed to the alpha component
             out += fmt::format("float alpha_output_{0} = color_output_{0}[0];\n", index);
+        } else if (alpha_pass_through) {
+            out += fmt::format("float alpha_output_{} = combiner_output.a;\n", index);
         } else {
             out += "alpha_results_1 = ";
             AppendAlphaModifier(stage.alpha_modifier1, stage.alpha_source1, index);
@@ -467,10 +597,16 @@ void FragmentModule::WriteTevStage(u32 index) {
             out += ");\n";
         }
 
+        const char* const scale_components = index % 2 == 0 ? "xy" : "zw";
         out += fmt::format("combiner_output = vec4("
-                           "clamp(color_output_{} * {}.0, vec3(0.0), vec3(1.0)), "
-                           "clamp(alpha_output_{} * {}.0, 0.0, 1.0));\n",
-                           index, stage.GetColorMultiplier(), index, stage.GetAlphaMultiplier());
+                           "clamp(color_output_{} * tev_scale[{}].{}, vec3(0.0), vec3(1.0)), ",
+                           index, index / 2, scale_components[0]);
+        if (alpha_pass_through) {
+            out += fmt::format("alpha_output_{});\n", index);
+        } else {
+            out += fmt::format("clamp(alpha_output_{} * tev_scale[{}].{}, 0.0, 1.0));\n", index,
+                               index / 2, scale_components[1]);
+        }
     }
 
     out += "combiner_buffer = next_combiner_buffer;\n";
@@ -661,24 +797,23 @@ void FragmentModule::WriteLighting() {
 
         // If enabled, compute spot light attenuation value
         std::string spot_atten = "1.0";
-        if (light_config.spot_atten_enable &&
-            LightingRegs::IsLightingSamplerSupported(
+        if (LightingRegs::IsLightingSamplerSupported(
                 lighting.config, LightingRegs::LightingSampler::SpotlightAttenuation)) {
             const std::string value =
                 get_lut_value(LightingRegs::SpotlightAttenuationSampler(light_config.num),
                               light_config.num, lighting.lut_sp.type, lighting.lut_sp.abs_input);
-            spot_atten = fmt::format("({:#} * {})", lighting.lut_sp.GetScale(), value);
+            spot_atten = fmt::format("({}.spot_atten_enable != 0 ? {} * {} : 1.0)", light_src,
+                                     LutScale(2), value);
         }
 
         // If enabled, compute distance attenuation value
-        std::string dist_atten = "1.0";
-        if (light_config.dist_atten_enable) {
-            const std::string index = fmt::format("clamp({}.dist_atten_scale * light_distance "
-                                                  "+ {}.dist_atten_bias, 0.0, 1.0)",
-                                                  light_src, light_src, light_src);
-            const auto sampler = LightingRegs::DistanceAttenuationSampler(light_config.num);
-            dist_atten = fmt::format("LookupLightingLUTUnsigned({}, {})", sampler, index);
-        }
+        const std::string index = fmt::format("clamp({}.dist_atten_scale * light_distance "
+                                              "+ {}.dist_atten_bias, 0.0, 1.0)",
+                                              light_src, light_src, light_src);
+        const auto sampler = LightingRegs::DistanceAttenuationSampler(light_config.num);
+        const std::string dist_atten =
+            fmt::format("({}.dist_atten_enable != 0 ? LookupLightingLUTUnsigned({}, {}) : 1.0)",
+                        light_src, sampler, index);
 
         if (light_config.geometric_factor_0 || light_config.geometric_factor_1) {
             out += "geo_factor = dot(half_vector, half_vector);\n"
@@ -695,7 +830,7 @@ void FragmentModule::WriteLighting() {
             const std::string value =
                 get_lut_value(LightingRegs::LightingSampler::Distribution0, light_config.num,
                               lighting.lut_d0.type, lighting.lut_d0.abs_input);
-            d0_lut_value = fmt::format("({:#} * {})", lighting.lut_d0.GetScale(), value);
+            d0_lut_value = fmt::format("({} * {})", LutScale(0), value);
         }
         std::string specular_0 = fmt::format("({} * {}.specular_0)", d0_lut_value, light_src);
         if (light_config.geometric_factor_0) {
@@ -709,7 +844,7 @@ void FragmentModule::WriteLighting() {
             std::string value =
                 get_lut_value(LightingRegs::LightingSampler::ReflectRed, light_config.num,
                               lighting.lut_rr.type, lighting.lut_rr.abs_input);
-            value = fmt::format("({:#} * {})", lighting.lut_rr.GetScale(), value);
+            value = fmt::format("({} * {})", LutScale(4), value);
             out += fmt::format("refl_value.r = {};\n", value);
         } else {
             out += "refl_value.r = 1.0;\n";
@@ -722,7 +857,7 @@ void FragmentModule::WriteLighting() {
             std::string value =
                 get_lut_value(LightingRegs::LightingSampler::ReflectGreen, light_config.num,
                               lighting.lut_rg.type, lighting.lut_rg.abs_input);
-            value = fmt::format("({:#} * {})", lighting.lut_rg.GetScale(), value);
+            value = fmt::format("({} * {})", LutScale(5), value);
             out += fmt::format("refl_value.g = {};\n", value);
         } else {
             out += "refl_value.g = refl_value.r;\n";
@@ -735,7 +870,7 @@ void FragmentModule::WriteLighting() {
             std::string value =
                 get_lut_value(LightingRegs::LightingSampler::ReflectBlue, light_config.num,
                               lighting.lut_rb.type, lighting.lut_rb.abs_input);
-            value = fmt::format("({:#} * {})", lighting.lut_rb.GetScale(), value);
+            value = fmt::format("({} * {})", LutScale(6), value);
             out += fmt::format("refl_value.b = {};\n", value);
         } else {
             out += "refl_value.b = refl_value.r;\n";
@@ -750,7 +885,7 @@ void FragmentModule::WriteLighting() {
             const std::string value =
                 get_lut_value(LightingRegs::LightingSampler::Distribution1, light_config.num,
                               lighting.lut_d1.type, lighting.lut_d1.abs_input);
-            d1_lut_value = fmt::format("({:#} * {})", lighting.lut_d1.GetScale(), value);
+            d1_lut_value = fmt::format("({} * {})", LutScale(1), value);
         }
         std::string specular_1 =
             fmt::format("({} * refl_value * {}.specular_1)", d1_lut_value, light_src);
@@ -767,7 +902,7 @@ void FragmentModule::WriteLighting() {
             std::string value =
                 get_lut_value(LightingRegs::LightingSampler::Fresnel, light_config.num,
                               lighting.lut_fr.type, lighting.lut_fr.abs_input);
-            value = fmt::format("({:#} * {})", lighting.lut_fr.GetScale(), value);
+            value = fmt::format("({} * {})", LutScale(3), value);
 
             // Enabled for diffuse lighting alpha component
             if (lighting.enable_primary_alpha) {
@@ -786,14 +921,17 @@ void FragmentModule::WriteLighting() {
         const auto shadow_primary = shadow_primary_enable ? " * shadow.rgb" : "";
         const auto shadow_secondary = shadow_secondary_enable ? " * shadow.rgb" : "";
 
+        // Shared by both sums so the attenuation LUTs are fetched once per light.
+        out += fmt::format("float atten_{} = {} * {};\n", light_index, dist_atten, spot_atten);
+
         // Compute primary fragment color (diffuse lighting) function
         out += fmt::format(
-            "diffuse_sum.rgb += (({}.diffuse * dot_product{}) + {}.ambient) * {} * {};\n",
-            light_src, shadow_primary, light_src, dist_atten, spot_atten);
+            "diffuse_sum.rgb += (({}.diffuse * dot_product{}) + {}.ambient) * atten_{};\n",
+            light_src, shadow_primary, light_src, light_index);
 
         // Compute secondary fragment color (specular lighting) function
-        out += fmt::format("specular_sum.rgb += ({} + {}) * clamp_highlights * {} * {}{};\n",
-                           specular_0, specular_1, dist_atten, spot_atten, shadow_secondary);
+        out += fmt::format("specular_sum.rgb += ({} + {}) * clamp_highlights * atten_{}{};\n",
+                           specular_0, specular_1, light_index, shadow_secondary);
     }
 
     // Apply shadow attenuation to alpha components if enabled
@@ -1316,6 +1454,10 @@ void FragmentModule::DefineBindingsVK() {
                            num_descriptors);
     }
 
+    if (use_blend_fallback) {
+        out += "layout(set = 1, binding = 3) uniform sampler2D tex_color;\n";
+    }
+
     // Utility textures
     if (config.framebuffer.shadow_rendering) {
         out += "layout(set = 2, binding = 0, r32ui) uniform uimage2D shadow_buffer;\n\n";
@@ -1677,6 +1819,15 @@ vec4 shadowTextureCube(vec2 uv, float w) {
 }
 
 void FragmentModule::DefineTexUnitSampler(u32 texture_unit) {
+    const auto sample_2d = [&](u32 unit, u32 coord) {
+        if (profile.implicit_tex_lod) {
+            return fmt::format("return texture(tex{0}, texcoord{1}, tex_lod_bias[{0}]);", unit,
+                               coord);
+        }
+        return fmt::format("return textureLod(tex{0}, texcoord{1}, getLod(texcoord{1} * "
+                           "vec2(textureSize(tex{0}, 0))) + tex_lod_bias[{0}]);",
+                           unit, coord);
+    };
     out += fmt::format("vec4 sampleTexUnit{}() {{\n", texture_unit);
     if (texture_unit == 0 &&
         config.texture.texture0_type == TexturingRegs::TextureConfig::Disabled) {
@@ -1709,8 +1860,7 @@ void FragmentModule::DefineTexUnitSampler(u32 texture_unit) {
     case 0:
         switch (config.texture.texture0_type) {
         case TexturingRegs::TextureConfig::Texture2D:
-            out += "return textureLod(tex0, texcoord0, getLod(texcoord0 * "
-                   "vec2(textureSize(tex0, 0))) + tex_lod_bias[0]);";
+            out += sample_2d(0, 0);
             break;
         case TexturingRegs::TextureConfig::Projection2D:
             // TODO (wwylele): find the exact LOD formula for projection texture
@@ -1734,17 +1884,10 @@ void FragmentModule::DefineTexUnitSampler(u32 texture_unit) {
         }
         break;
     case 1:
-        out += "return textureLod(tex1, texcoord1, getLod(texcoord1 * vec2(textureSize(tex1, "
-               "0))) + tex_lod_bias[1]);";
+        out += sample_2d(1, 1);
         break;
     case 2:
-        if (config.texture.texture2_use_coord1) {
-            out += "return textureLod(tex2, texcoord1, getLod(texcoord1 * "
-                   "vec2(textureSize(tex2, 0))) + tex_lod_bias[2]);";
-        } else {
-            out += "return textureLod(tex2, texcoord2, getLod(texcoord2 * "
-                   "vec2(textureSize(tex2, 0))) + tex_lod_bias[2]);";
-        }
+        out += sample_2d(2, config.texture.texture2_use_coord1 ? 1 : 2);
         break;
     case 3:
         if (config.proctex.enable) {

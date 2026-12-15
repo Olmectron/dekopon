@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: Azahar Emulator Project
 // Copyright(c) 2026: PalindromicBreadLoaf(palindromicbreadloaf@tuta.com)
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <chrono>
 #include <cstdio>
@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <cstdlib>
 #include <mutex>
+#include "common/deko3d_name.h"
 #include "common/logging/log.h"
 #include "video_core/renderer_deko3d/dk_shader_compiler.h"
 #include "video_core/renderer_deko3d/uam_bridge.h"
@@ -148,7 +149,7 @@ std::optional<std::vector<u8>> CompileShader(Stage stage, std::string_view sourc
 
     const bool have_log = log != nullptr && log[0] != '\0';
     if (!dksh) {
-        LOG_ERROR(Render, "deko3d: uam rejected '{}':\n{}", name,
+        LOG_ERROR(Render, DEKO3D_NAME ": uam rejected '{}':\n{}", name,
                   have_log ? log : "(no diagnostics)");
         std::free(log);
         // Left for tools/hybrid/dk_shaders.py, which builds it with the PC's uam for next time.
@@ -160,14 +161,14 @@ std::optional<std::vector<u8>> CompileShader(Stage stage, std::string_view sourc
     }
 
     if (have_log) {
-        LOG_WARNING(Render, "deko3d: uam warnings for '{}':\n{}", name, log);
+        LOG_WARNING(Render, DEKO3D_NAME ": uam warnings for '{}':\n{}", name, log);
     }
     std::free(log);
 
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - start)
                         .count();
-    LOG_DEBUG(Render, "deko3d: compiled '{}' to {} bytes of DKSH in {} ms", name, dksh_size, ms);
+    LOG_DEBUG(Render, DEKO3D_NAME ": compiled '{}' to {} bytes of DKSH in {} ms", name, dksh_size, ms);
 
     const auto* bytes = static_cast<const u8*>(dksh);
     std::vector<u8> blob(bytes, bytes + dksh_size);
