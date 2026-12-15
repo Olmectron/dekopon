@@ -588,6 +588,46 @@ int InstallRows() {
     return std::max(1, (ContentBottom() - kInstallTop) / kInstallRowH);
 }
 
+// What is known about one library entry, a row each: the details panel lists them all, and
+// the zoom beside the case (`brief`) leaves out the kind of title and a version nobody knows.
+std::vector<FactRow> TitleFacts(const GameEntry& game, const TitleDetails& details, bool brief) {
+    std::vector<FactRow> rows;
+    const auto lit = [](bool on) { return on ? 1 : 2; };
+    rows.push_back({"Title ID",
+                    details.program_id == 0 ? std::string{"Unknown"}
+                                            : FormatTitleId(details.program_id),
+                    0});
+    if (!brief) {
+        rows.push_back({"Type", TitleKindName(details.kind), 0});
+    }
+    rows.push_back({brief ? "Format" : "Source",
+                    game.installed ? "Installed on SD (" + game.file_type + ")"
+                                   : "ROM file (" + game.file_type + ")",
+                    0});
+    if (!brief || details.has_base_version) {
+        rows.push_back({"Version",
+                        details.has_base_version ? FormatTitleVersion(details.base_version)
+                                                 : std::string{"Unknown (no TMD)"},
+                        lit(details.has_base_version)});
+    }
+    rows.push_back({"Update",
+                    details.has_update ? FormatTitleVersion(details.update_version)
+                                       : std::string{"Not installed"},
+                    lit(details.has_update)});
+    rows.push_back({"DLC",
+                    details.has_dlc ? std::to_string(details.dlc_contents) +
+                                          (details.dlc_contents == 1 ? " content" : " contents")
+                                    : std::string{"Not installed"},
+                    lit(details.has_dlc)});
+    const bool customised = HasPerGameConfig(game.program_id);
+    rows.push_back({"Settings", customised ? "Customised for this game" : "Global", lit(customised)});
+    if (game.insertable) {
+        const bool inserted = GetInsertedCartridge() == game.path;
+        rows.push_back({"Cartridge", inserted ? "Inserted" : "Not inserted", lit(inserted)});
+    }
+    return rows;
+}
+
 // Modal panel listing what is installed alongside one library entry.
 void DrawTitleDetails(Canvas& c, const GameEntry& game, const TitleDetails& details) {
     const int w = std::min(660, ContentW() - 48);
@@ -608,41 +648,13 @@ void DrawTitleDetails(Canvas& c, const GameEntry& game, const TitleDetails& deta
     c.FillRect(x + 24, ty, w - 48, 1, kColRail);
     ty += 12;
 
-    const auto row = [&](const char* label, const std::string& value, u32 color) {
-        g_font.Draw(c, x + 24, ty + 18, label, 18, kColTextDim);
-        g_font.Draw(c, x + 190, ty + 18, g_font.Truncate(value, 18, w - 214), 18, color);
+    for (const FactRow& fact : TitleFacts(game, details, false)) {
+        g_font.Draw(c, x + 24, ty + 18, fact.label, 18, kColTextDim);
+        g_font.Draw(c, x + 190, ty + 18, g_font.Truncate(fact.value, 18, w - 214), 18,
+                    fact.tone == 1 ? kColAccent : fact.tone == 2 ? kColTextDim : kColText);
         ty += 30;
-    };
-
-    row("Title ID",
-        details.program_id == 0 ? std::string{"Unknown"} : FormatTitleId(details.program_id),
-        kColText);
-    row("Type", TitleKindName(details.kind), kColText);
-    row("Source",
-        game.installed ? "Installed on SD (" + game.file_type + ")"
-                       : "ROM file (" + game.file_type + ")",
-        kColText);
-    row("Version",
-        details.has_base_version ? FormatTitleVersion(details.base_version)
-                                 : std::string{"Unknown (no TMD)"},
-        details.has_base_version ? kColAccent : kColTextDim);
-    row("Update",
-        details.has_update ? FormatTitleVersion(details.update_version)
-                           : std::string{"Not installed"},
-        details.has_update ? kColAccent : kColTextDim);
-    row("DLC",
-        details.has_dlc ? std::to_string(details.dlc_contents) +
-                              (details.dlc_contents == 1 ? " content" : " contents")
-                        : std::string{"Not installed"},
-        details.has_dlc ? kColAccent : kColTextDim);
-    const bool customised = HasPerGameConfig(game.program_id);
-    row("Settings", customised ? "Customised for this game" : "Global",
-        customised ? kColAccent : kColTextDim);
-    const bool inserted = game.insertable && GetInsertedCartridge() == game.path;
-    if (game.insertable) {
-        row("Cartridge", inserted ? "Inserted" : "Not inserted",
-            inserted ? kColAccent : kColTextDim);
     }
+    const bool inserted = game.insertable && GetInsertedCartridge() == game.path;
 
     ty += 4;
     g_font.Draw(c, x + 24, ty + 16, g_font.TruncateFront(game.path, 16, w - 48), 16, kColTextDim);
@@ -1030,6 +1042,7 @@ public:
                     OpenPerGameSettings();
                 } else if (down & (HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus)) {
                     details_open = false;
+                    zoom_facts_stale = true; // A cartridge may have gone in or out.
                 }
             } else if (PerGameOpen()) {
                 HandleSettings(down, nav, dpad_nav);
@@ -1134,6 +1147,13 @@ private:
     float shelf_look_scale = 1.0f, shelf_look_x = 0.0f, shelf_look_y = 0.0f;
     bool shelf_back = false;
     HomeLayout home_layout{};
+    // The zoom (Ui::DrawZoom): what A brings up when the forward view is the case.
+    ScreenRect zoom_from{};        // Where the case stood on the shelf when it was chosen.
+    int zoom_focus = 0;            // 0 Start, 1 Game Settings.
+    TitleDetails zoom_details{};   // Read once, when it is chosen (a few TMD reads).
+    std::vector<FactRow> zoom_facts;
+    bool zoom_facts_stale = true;  // Its settings or cartridge may have changed: list again.
+    ZoomLayout zoom_layout{};
     std::vector<std::shared_ptr<const CoverArt>> frame_covers; // Keeps this frame's art alive.
 
     // Seconds, wrapped so a float keeps its precision however long the console is on.
@@ -1317,7 +1337,24 @@ private:
         }
         if (shelf_forward) {
             // A case is forward: it can be turned over and turned by hand; A starts the
-            // game, B puts the case back.
+            // game, B puts the case back. In the zoom, left and right choose between its
+            // two buttons, Start and Game Settings, and A presses the one chosen.
+            if (CaseZoom()) {
+                if (nav & (DirLeft | DirUp)) {
+                    zoom_focus = 0;
+                }
+                if (nav & (DirRight | DirDown)) {
+                    zoom_focus = 1;
+                }
+                if ((down & HidNpadButton_Y) || ((down & HidNpadButton_A) && zoom_focus == 1)) {
+                    OpenZoomSettings();
+                    return false;
+                }
+                if ((down & HidNpadButton_Plus) && !(held & HidNpadButton_Minus)) {
+                    details = zoom_details;
+                    details_open = true;
+                }
+            }
             if (down & HidNpadButton_A) {
                 shelf_forward = false;
                 result = {MenuAction::Launch, games[filtered[selected]].path};
@@ -1331,6 +1368,9 @@ private:
                 shelf_back = false;
             }
             return false;
+        }
+        if (CaseZoom() && shelf_zoom > 0.03f) {
+            return false; // The case is on its way back to the shelf.
         }
         if (count > 0) {
             const int before = selected;
@@ -1350,8 +1390,7 @@ private:
                 shelf_back = false;
             }
             if (down & HidNpadButton_A) {
-                shelf_forward = true; // Brought forward first; A again starts it.
-                PressedCase();
+                BringForward(); // Brought forward first; A again starts it.
             }
             if (down & HidNpadButton_X) {
                 shelf_back = !shelf_back;
@@ -1497,7 +1536,7 @@ private:
                     shelf_forward = false;
                     pending_launch = games[filtered[selected]].path;
                 } else {
-                    shelf_forward = true;
+                    BringForward();
                 }
                 break;
             case 'B':
@@ -1523,6 +1562,13 @@ private:
                 break;
             }
             return;
+        }
+        if (shelf_forward && CaseZoom()) {
+            ZoomAt(tx, ty);
+            return;
+        }
+        if (CaseZoom() && shelf_zoom > 0.03f) {
+            return; // On its way back to the shelf.
         }
         if (shelf_forward) {
             // The case itself starts the game; anywhere else puts it back.
@@ -1569,10 +1615,102 @@ private:
                 ShelfStep(1);
                 shelf_back = false;
             } else {
-                shelf_forward = true; // A second tap starts it.
-                PressedCase();
+                BringForward(); // A second tap starts it.
             }
         }
+    }
+
+    // The forward view is the case, in the zoom; otherwise it is the 3D banner.
+    static bool CaseZoom() {
+        return GetForwardView() == 0;
+    }
+
+    // A, or a tap on it: the selected game comes forward. In the zoom its case flies from
+    // where the shelf drew it on the last frame.
+    void BringForward() {
+        if (filtered.empty()) {
+            return;
+        }
+        PressedCase();
+        shelf_forward = true;
+        if (!CaseZoom()) {
+            return;
+        }
+        shelf_back = false;
+        zoom_focus = 0;
+        zoom_from = {};
+        const int place = SelectedPlace();
+        for (auto it = home_layout.cases.rbegin(); it != home_layout.cases.rend(); ++it) {
+            if (it->place == place) {
+                zoom_from = it->rect;
+                break;
+            }
+        }
+        zoom_details = GetTitleDetails(games[filtered[selected]]);
+        zoom_facts_stale = true;
+    }
+
+    // The zoom's Game Settings: the per-game options; leaving them comes back to the zoom.
+    void OpenZoomSettings() {
+        zoom_facts_stale = true; // Its Settings line may say something else then.
+        OpenPerGameSettings();
+    }
+
+    // A tap in the zoom: on its buttons, they act; on the case, it turns over; anywhere
+    // else (beside them), the case goes back to the shelf.
+    void ZoomAt(int tx, int ty) {
+        const ZoomLayout& z = zoom_layout;
+        const float x = static_cast<float>(tx), y = static_cast<float>(ty);
+        for (int i = 0; i < z.pill_count; ++i) {
+            const HomePill& pill = z.pills[i];
+            if (tx < pill.x || tx >= pill.x + pill.w || ty < pill.y - 6 ||
+                ty >= pill.y + pill.h + 6) {
+                continue;
+            }
+            if (pill.action == 0) {
+                return; // Only said: < > choose.
+            }
+            Pressed(pill.x, pill.y, pill.x + pill.w, pill.y + pill.h);
+            if (pill.action == 'X') {
+                shelf_back = !shelf_back;
+            } else if (pill.action == 'B') {
+                shelf_forward = false;
+                shelf_back = false;
+            } else {
+                PressZoomButton(zoom_focus);
+            }
+            return;
+        }
+        for (int k = 0; k < 2; ++k) {
+            const ScreenRect& b = z.buttons[k];
+            if (b.Contains(x, y)) {
+                Pressed(static_cast<int>(b.x0), static_cast<int>(b.y0), static_cast<int>(b.x1),
+                        static_cast<int>(b.y1));
+                zoom_focus = k;
+                PressZoomButton(k);
+                return;
+            }
+        }
+        if (z.case_rect.Contains(x, y)) {
+            Pressed(static_cast<int>(z.case_rect.x0), static_cast<int>(z.case_rect.y0),
+                    static_cast<int>(z.case_rect.x1), static_cast<int>(z.case_rect.y1));
+            shelf_back = !shelf_back;
+            return;
+        }
+        shelf_forward = false;
+        shelf_back = false;
+    }
+
+    void PressZoomButton(int button) {
+        if (filtered.empty()) {
+            return;
+        }
+        if (button == 1) {
+            OpenZoomSettings();
+            return;
+        }
+        shelf_forward = false;
+        pending_launch = games[filtered[selected]].path;
     }
 
     // nx2-flow's "pressed" ring: what was pressed gets an accent outline that widens and
@@ -1775,7 +1913,7 @@ private:
             const float f = static_cast<float>(value) / 32767.0f;
             return std::abs(f) < 0.14f ? 0.0f : std::clamp(f, -1.0f, 1.0f);
         };
-        if (shelf_forward && count > 0) {
+        if (shelf_forward && count > 0 && !CaseZoom()) {
             // Held, not tapped: the view glides.
             if (held & HidNpadButton_ZR) {
                 shelf_look_scale = std::min(2.6f, shelf_look_scale * std::pow(1.022f, dt * 60.0f));
@@ -1872,7 +2010,10 @@ private:
                 ? BannerFor(games[filtered[selected]])
                 : nullptr;
         UpdateJingle(count > 0 && shelf_forward ? &games[filtered[selected]] : nullptr);
-        view.zoom = banner != nullptr ? 0.0f : shelf_zoom;
+        // The zoom draws the case itself, over the shelf: the shelf leaves it out meanwhile.
+        const bool zoomed = CaseZoom() && count > 0 && shelf_zoom > 0.001f;
+        view.zoom = banner != nullptr || CaseZoom() ? 0.0f : shelf_zoom;
+        view.hide_selected = zoomed;
         view.spin_yaw = shelf_spin_yaw;
         view.spin_pitch = shelf_spin_pitch;
         view.forward = shelf_forward;
@@ -1911,8 +2052,32 @@ private:
         view.compact = g_screen_w < 1000;
         view.show_arrows = IsShelfArrowsShown();
         view.show_title = IsShelfTitleShown();
-        view.bar_style = GetShelfBarStyle();
+        view.bar_style = zoomed ? 2 : GetShelfBarStyle(); // The zoom has a bar of its own.
         home_layout = DrawHome(c, g_font, view, get);
+        zoom_layout = {};
+        if (zoomed) {
+            const GameEntry& game = games[filtered[selected]];
+            if (zoom_facts_stale) {
+                zoom_facts = TitleFacts(game, zoom_details, true);
+                zoom_facts_stale = false;
+            }
+            ZoomView zoom;
+            zoom.screen_w = g_screen_w;
+            zoom.screen_h = g_screen_h;
+            zoom.zoom = shelf_zoom;
+            zoom.flip = shelf_flip;
+            zoom.time = view.time;
+            zoom.spin_yaw = shelf_spin_yaw;
+            zoom.spin_pitch = shelf_spin_pitch;
+            zoom.from = zoom_from;
+            zoom.title = game.title;
+            zoom.publisher = game.publisher;
+            zoom.facts = zoom_facts;
+            zoom.focus = zoom_focus;
+            zoom.active = shelf_forward;
+            zoom.bar_style = GetShelfBarStyle();
+            zoom_layout = DrawZoom(c, g_font, zoom, get(selected));
+        }
         if (banner != nullptr && shelf_zoom > 0.02f) {
             DrawBannerPanel(c, *banner, shelf_zoom);
         }
@@ -3105,7 +3270,7 @@ private:
             if (ShelfMode() && !DialogOpen() && hit.value >= 0 && hit.value < count) {
                 selected = hit.value;
                 shelf_back = false;
-                shelf_forward = true; // Brought forward here; Play starts it.
+                BringForward(); // Brought forward here; Play starts it.
                 UiSound::Play(UiSound::Kind::Select);
             }
             break;

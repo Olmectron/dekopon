@@ -182,6 +182,57 @@ int main(int argc, char** argv) {
         Save(c, out + "/" + name + ".ppm");
     };
 
+    // The zoom over the shelf: the selected case flown to the left, the card beside it.
+    const auto zoom = [&](const std::string& name, ShelfStyle style, float position, float amount,
+                          float flip, int focus, int w, int h) {
+        c.Resize(w, h);
+        const int sel = static_cast<int>(std::lround(position));
+        HomeView v;
+        v.screen_w = w;
+        v.screen_h = h;
+        v.style = style;
+        v.position = position;
+        v.count = static_cast<int>(games.size());
+        v.time = 1.3f;
+        v.app_name = "Toronja";
+        v.app_tag = "for Switch 2";
+        v.title = games[sel].title;
+        v.publisher = games[sel].publisher;
+        v.forward = true;
+        v.bar_style = 2;
+        v.compact = w < 1000;
+        // Where the case stood: drawn once without the zoom, as the menu has it from the
+        // frame before.
+        ScreenRect from;
+        for (const ShelfHit& hit : DrawHome(c, font, v, get).cases) {
+            if (hit.place == sel) {
+                from = hit.rect;
+            }
+        }
+        v.hide_selected = true;
+        DrawHome(c, font, v, get);
+        const FactRow facts[] = {{"Title ID", "0004000000125500", 0},
+                                 {"Format", "ROM file (CCI)", 0},
+                                 {"Version", "v1.1.0", 1},
+                                 {"Update", "v1.1.0", 1},
+                                 {"DLC", "Not installed", 2},
+                                 {"Settings", "Customised for this game", 1},
+                                 {"Cartridge", "Not inserted", 2}};
+        ZoomView z;
+        z.screen_w = w;
+        z.screen_h = h;
+        z.zoom = amount;
+        z.flip = flip;
+        z.time = 1.3f;
+        z.from = from;
+        z.title = games[sel].title;
+        z.publisher = games[sel].publisher;
+        z.facts = facts;
+        z.focus = focus;
+        DrawZoom(c, font, z, get(sel));
+        Save(c, out + "/" + name + ".ppm");
+    };
+
     const auto options = [&](const std::string& prefix) {
         c.Resize(1280, 720);
         c.Clear(kColBg);
@@ -256,6 +307,11 @@ int main(int argc, char** argv) {
         home(tag + "-20-forward", ShelfStyle::Coverflow, 4.0f, 0.0f, 1280, 720);
         home(tag + "-21-forward-back", ShelfStyle::Coverflow, 4.0f, 1.0f, 1280, 720);
         pv_zoom = 0.0f;
+        zoom(tag + "-22-zoom", ShelfStyle::Coverflow, 4.0f, 1.0f, 0.0f, 0, 1280, 720);
+        zoom(tag + "-23-zoom-flying", ShelfStyle::Shelf, 0.0f, 0.45f, 0.0f, 0, 1280, 720);
+        zoom(tag + "-24-zoom-back", ShelfStyle::Bookshelf, 2.0f, 1.0f, 1.0f, 1, 1280, 720);
+        zoom(tag + "-25-zoom-long-title", ShelfStyle::Showroom, 6.0f, 1.0f, 0.0f, 0, 1280, 720);
+        zoom(tag + "-26-zoom-upright", ShelfStyle::Coverflow, 3.0f, 1.0f, 0.0f, 1, 720, 1280);
         options(tag + "-11");
     }
     return 0;
