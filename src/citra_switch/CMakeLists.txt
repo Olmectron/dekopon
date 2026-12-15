@@ -66,16 +66,26 @@ add_executable(citra_switch
     ui_views.h
     updater.cpp
     updater.h
-    usb_storage.cpp
     usb_storage.h
 )
+
+# The frontend does not link input_common, whose battery hook the 3DS's PTM and MCU ask.
+target_sources(citra_switch PRIVATE battery_state.cpp)
+
+# libusbhsfs needs usb:hs, which Switch 2's loader does not grant (dekopon does the same).
+if (OUNCE)
+    target_sources(citra_switch PRIVATE usb_storage_stub.cpp)
+else()
+    target_sources(citra_switch PRIVATE usb_storage.cpp)
+    target_link_libraries(citra_switch PRIVATE usbhsfs)
+endif()
 
 if (NOT ENABLE_VULKAN)
     target_sources(citra_switch PRIVATE horizon_libc_compat.cpp)
 endif()
 
 # oaknut_horizon_jit is pulled in transitively via oaknut
-target_link_libraries(citra_switch PRIVATE citra_core citra_common inih usbhsfs)
+target_link_libraries(citra_switch PRIVATE citra_core citra_common inih)
 
 if (ENABLE_LSFG)
     target_link_libraries(citra_switch PRIVATE vulkan-headers)
