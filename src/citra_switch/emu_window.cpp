@@ -298,6 +298,9 @@ void EmuWindow_Switch::PresentClear() {
 namespace {
 std::unique_ptr<EmuWindow_Switch> s_window;
 int s_requested_docked = -1;
+// Switch 2: the display layer the Vulkan window was given, released again when it goes (see
+// CreateWindow).
+void* s_released_on_destroy = nullptr;
 } // namespace
 
 EmuWindow_Switch* GetEmuWindow() {
@@ -320,6 +323,17 @@ bool CreateWindow(void* native_window) {
     const bool use_egl = Settings::GetWorkingGraphicsAPI() == Settings::GraphicsAPI::OpenGL;
 #else
     const bool use_egl = false;
+#endif
+#ifdef __SWITCH2__
+    // The layer holds the process's GSV root, which hands the GPU's nvservices session out only
+    // once: a Vulkan device opened after the menu's framebuffer, or a second time after a game,
+    // needs it released first. Releasing it again when the window goes leaves nothing for the
+    // driver's and libounce's exit code to close twice (as dekopon does since ae0491698).
+    s_released_on_destroy = nullptr;
+    if (Settings::GetWorkingGraphicsAPI() == Settings::GraphicsAPI::Vulkan) {
+        Common::Horizon::ReleaseDisplayLayer(native_window);
+        s_released_on_destroy = native_window;
+    }
 #endif
     s_window = std::make_unique<EmuWindow_Switch>(native_window, use_egl);
     if (!s_window->IsValid()) {
@@ -354,6 +368,10 @@ void ClearFrame() {
 
 void DestroyWindow() {
     s_window.reset();
+    if (s_released_on_destroy != nullptr) {
+        Common::Horizon::ReleaseDisplayLayer(s_released_on_destroy);
+        s_released_on_destroy = nullptr;
+    }
 }
 
 } // namespace SwitchFrontend

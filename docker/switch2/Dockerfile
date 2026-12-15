@@ -26,11 +26,14 @@ RUN apt-get update \
 # the driver is linked into the .nro, so which one a build carries has to be a
 # decision made in this file and not the date the image happened to be built.
 # To move to another release, change its version and its sum.
+# 20261125 / 20261123.1: the driver closes its GPU sessions and releases the display layer
+# when the program exits, and libounce has nwindowReleaseVi2Layer (Switch 2 exit crash).
+# libounce stays on 20261125, the last built with GCC 15 (devkitA64 r29), the compiler of this image.
 ARG OUNCE_DEVKIT_COMMIT=5e957599b
-ARG LIBOUNCE_VERSION=20261117.1
-ARG LIBOUNCE_SHA256=74336b088305dabb4c12a6060cb7fbf38936e137a0f2b2abc86413b561264810
-ARG OUNCEVK_VERSION=20261118
-ARG OUNCEVK_SHA256=fdb15b647d06f7306c7e2573bd73f13b05346fd17c16ae690489850bfe1dba29
+ARG LIBOUNCE_VERSION=20261125
+ARG LIBOUNCE_SHA256=79ebce313c921c1bf607a111ca10ce51c876df0c406ecb0494794375227f93bb
+ARG OUNCEVK_VERSION=20261123.1
+ARG OUNCEVK_SHA256=c2ee3f72e5d30e745eff5b82efdaeac1ffdcfd590a1cf63bac9ecc6f9507654a
 ARG LIBKAIHEN_VERSION=20261117.1
 ARG LIBKAIHEN_SHA256=9b53139a92ca8b7b1d3c4249a5f7a0987f089f7a9b74e6193889eef9df820606
 RUN git clone https://github.com/ouncebrew/ounce-devkit /tmp/ounce-devkit \

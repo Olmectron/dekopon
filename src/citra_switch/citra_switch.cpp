@@ -730,11 +730,24 @@ int main(int argc, char* argv[]) {
         }
     }
 
+#if defined(__SWITCH2__)
+    // The marks of a long session can fill the breadcrumb buffer: keep room for the exit ones.
+    if (s_boot_log_len > sizeof(s_boot_log) / 2) {
+        s_boot_log_len = static_cast<std::size_t>(
+            std::snprintf(s_boot_log, sizeof(s_boot_log), "(earlier marks dropped)\n"));
+    }
+#endif
+    SWITCH2_BOOT_MARK("Z1 menu loop left");
+    // On every way out, not only the menu's Exit: a game closed with HOME skips that one.
+    SwitchFrontend::GameShare::StopLobby();
+    SWITCH2_BOOT_MARK("Z2 GameShare stopped");
     SwitchFrontend::ShutdownMenu();
     SwitchFrontend::ShutdownInput();
     StopSixAxis();
+    SWITCH2_BOOT_MARK("Z3 menu and input shut down");
     SwitchFrontend::Shutdown();
     Common::StopAllThreadWorkers();
+    SWITCH2_BOOT_MARK("Z4 config, log and workers stopped");
     SwitchFrontend::ShutdownUsbStorage();
     if (have_romfs) {
         romfsExit();
@@ -742,5 +755,21 @@ int main(int argc, char* argv[]) {
     if (have_socket) {
         socketExit();
     }
+#if defined(__SWITCH2__)
+    // Nothing draws any more. With the layer released here the driver's and libounce's exit
+    // code find nothing left to close (it answers AlreadyInitialized if a framebuffer still
+    // holds it, which is harmless).
+    nwindowReleaseVi2Layer(nwindowGetDefault());
+#endif
+    SWITCH2_BOOT_MARK("Z5 main returning");
     return 0;
 }
+
+#if defined(__SWITCH2__)
+extern "C" void userAppExit(void) {
+    // Called first by libounce's __appExit, after the static destructors and while the SD
+    // card is still mounted: a boot.txt that ends at Z5 crashed in a static destructor, one
+    // that ends here crashed in the driver's or libounce's own exit.
+    Switch2BootMark("Z6 userAppExit: static destructors done");
+}
+#endif

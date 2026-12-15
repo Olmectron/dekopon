@@ -955,6 +955,11 @@ void Stop() {
         return;
     }
     if (!s_running.exchange(false)) {
+        // A network thread that gave up on its own is still joinable; left so, its static
+        // std::thread ends the program with std::terminate when the app exits.
+        if (s_thread.joinable()) {
+            s_thread.join();
+        }
         return;
     }
     if (s_thread.joinable()) {
