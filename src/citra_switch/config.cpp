@@ -783,7 +783,7 @@ const char* SettingsPresetSummary(SettingsPreset preset) {
     case SettingsPreset::DefaultNoAsync:
         return "Default with Async Shader Compilation (Experimental) turned off.";
     default:
-        return "Default stettins that are shipped with every build.";
+        return "Default settings that are shipped with every build.";
     }
 }
 
