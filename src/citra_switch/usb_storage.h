@@ -31,4 +31,8 @@ std::vector<UsbVolume> GetUsbVolumes();
 // Whether a drive has been attached or removed since the last call.
 bool ConsumeUsbStorageChange();
 
+// A drive that could not be read (or usb:hs held by another program) since the last call,
+// with why. Switch 1's libusbhsfs says nothing of the kind.
+bool ConsumeUsbStorageFailure(std::string& why);
+
 } // namespace SwitchFrontend

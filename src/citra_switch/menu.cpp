@@ -943,6 +943,9 @@ public:
             if (!install_active && ConsumeUsbStorageChange()) {
                 HandleUsbStorageChange();
             }
+            if (std::string why; !install_active && ConsumeUsbStorageFailure(why)) {
+                ShowNotice(why, true);
+            }
 
             // +/- together exits the app, but will not allow during an install.
             if (!install_active && !update_download_active &&

@@ -101,6 +101,24 @@ int usbms_list(const char* path,
                void (*each)(const char* name, int is_dir, u64 size, void* context),
                void* context);
 
+/* ---- Toronja additions ---- */
+
+/* 1 while a volume is mounted. */
+int usbms_mounted(void);
+
+/* What path names: 0 with *is_dir and *size, or -1 (not there, or no volume). The root
+ * ("/" or "") is a folder. */
+int usbms_stat(const char* path, int* is_dir, u64* size);
+
+/* Every entry of a folder as it is on the drive (files in parts are not joined, as
+ * usbms_list joins them). The number of entries, or -1. */
+int usbms_list_plain(const char* path,
+                     void (*each)(const char* name, int is_dir, u64 size, void* context),
+                     void* context);
+
+/* The volume's label (UTF-8) into out; "" when it has none. 0, or -1. */
+int usbms_label(char* out, size_t size);
+
 #ifdef __cplusplus
 }
 #endif

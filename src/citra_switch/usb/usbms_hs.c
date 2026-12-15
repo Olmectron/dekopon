@@ -388,4 +388,8 @@ void hs_close(void) {
     serviceClose(&g_root);
     g_open = false;
     g_open_tried = false;  /* (closed after it worked: it may be opened again) */
+    /* (Toronja) A transfer that failed spoils the objects of that session only: a new
+     * session gets endpoints of its own, so a drive taken out and put back in can be
+     * taken again without restarting. Buffers of a transfer left outstanding stay kept. */
+    g_broken = false;
 }

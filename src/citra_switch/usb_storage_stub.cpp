@@ -32,4 +32,8 @@ bool ConsumeUsbStorageChange() {
     return false;
 }
 
+bool ConsumeUsbStorageFailure(std::string&) {
+    return false;
+}
+
 } // namespace SwitchFrontend

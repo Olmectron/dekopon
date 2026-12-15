@@ -635,3 +635,65 @@ int usbms_list(const char* path,
     mutexUnlock(&g_lock);
     return count;
 }
+
+/* ---- Toronja additions (see usbms.h) ---- */
+
+int usbms_mounted(void) {
+    mutexLock(&g_lock);
+    const int rc = g_mounted ? 1 : 0;
+    mutexUnlock(&g_lock);
+    return rc;
+}
+
+int usbms_stat(const char* path, int* is_dir, u64* size) {
+    int rc = -1;
+    mutexLock(&g_lock);
+    if (g_mounted) {
+        if (!path[0] || (path[0] == '/' && !path[1])) {
+            *is_dir = 1, *size = 0, rc = 0;   /* (f_stat refuses the root) */
+        } else {
+            FILINFO info;
+            if (f_stat(path, &info) == FR_OK) {
+                *is_dir = (info.fattrib & AM_DIR) != 0;
+                *size = *is_dir ? 0 : (u64)info.fsize;
+                rc = 0;
+            }
+        }
+    }
+    mutexUnlock(&g_lock);
+    return rc;
+}
+
+int usbms_list_plain(const char* path,
+                     void (*each)(const char* name, int is_dir, u64 size, void* context),
+                     void* context) {
+    mutexLock(&g_lock);
+    int count = -1;
+    DIR dir;
+    if (g_mounted && f_opendir(&dir, path[0] ? path : "/") == FR_OK) {
+        count = 0;
+        FILINFO info;
+        while (f_readdir(&dir, &info) == FR_OK && info.fname[0]) {
+            const int folder = (info.fattrib & AM_DIR) != 0;
+            if (each) each(info.fname, folder, folder ? 0 : (u64)info.fsize, context);
+            count++;
+        }
+        f_closedir(&dir);
+    }
+    mutexUnlock(&g_lock);
+    return count;
+}
+
+int usbms_label(char* out, size_t size) {
+    if (!out || !size) return -1;
+    out[0] = 0;
+    mutexLock(&g_lock);
+    int rc = -1;
+    TCHAR label[34 * 3 + 1];   /* (exFAT's 11 characters at up to 3 bytes each, with room) */
+    if (g_mounted && f_getlabel("", label, NULL) == FR_OK) {
+        snprintf(out, size, "%s", label);
+        rc = 0;
+    }
+    mutexUnlock(&g_lock);
+    return rc;
+}
