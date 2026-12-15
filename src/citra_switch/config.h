@@ -125,6 +125,10 @@ void SaveConfig();
 
 void ApplyPerGameConfig(std::uint64_t program_id);
 
+/// Settings for this run only (--game-config): an ini in the form of a title's custom/<id>.ini,
+/// laid over it whenever a title's settings are applied, and never saved into it.
+void SetLaunchConfig(const std::string& path);
+
 /// A ROM's title ID and title, without starting it (emulation.cpp). False when it can't be read.
 bool ReadRomInfo(const std::string& path, std::uint64_t& program_id, std::string& title);
 // Every log line straight to the card until a game runs (a freeze in the menu keeps its log).

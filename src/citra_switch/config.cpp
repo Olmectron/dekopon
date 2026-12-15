@@ -122,6 +122,17 @@ constexpr const char* kAbsentValue = "\x01" "dekopon-absent";
 
 std::uint64_t s_per_game_id = 0;
 
+// Settings given for this run by whoever started Toronja (--game-config <ini>, e.g. a launcher's
+// plugin): laid over the title's own file, and never written into it. Keyed "group.id": the value
+// set, and the title's own value for it ("" when its file has none), which is what gets saved
+// back unless the setting was changed while the game ran.
+std::string s_launch_config_path;
+struct LaunchOverride {
+    std::string value;
+    std::string from_file;
+};
+std::map<std::string, LaunchOverride> s_launch_overrides;
+
 std::string PerGameConfigPath(std::uint64_t program_id) {
     return fmt::format("{}custom/{:016X}.ini",
                        FileUtil::GetUserPath(FileUtil::UserPath::ConfigDir), program_id);
@@ -662,6 +673,48 @@ void SetLaunchScreenShown(std::uint64_t program_id, bool shown) {
                     shown ? 1 : 0));
 }
 
+namespace {
+
+// The run's own settings (SetLaunchConfig), over what ApplyPerGameConfig set: same file form as a
+// title's custom/<id>.ini.
+void ApplyLaunchConfig() {
+    s_launch_overrides.clear();
+    if (s_launch_config_path.empty()) {
+        return;
+    }
+    std::string buffer;
+    FileUtil::ReadFileToString(true, s_launch_config_path, buffer);
+    INIReader ini{buffer.c_str(), buffer.size()};
+    if (buffer.empty() || ini.ParseError() < 0) {
+        LOG_WARNING(Config, "Couldn't read the launch settings {}", s_launch_config_path);
+        return;
+    }
+    int applied = 0;
+    for (const SwitchFrontend::SettingEntry& entry : SwitchFrontend::Registry()) {
+        if (!entry.IsOverridable()) {
+            continue;
+        }
+        const std::string raw = ini.Get(entry.group, entry.id, kAbsentValue);
+        if (raw == kAbsentValue) {
+            continue;
+        }
+        const std::string from_file = entry.IsOverridden() ? entry.save() : std::string{};
+        entry.set_global(false);
+        entry.load(raw);
+        s_launch_overrides[std::string{entry.group} + '.' + entry.id] = {entry.save(), from_file};
+        LOG_INFO(Config, "  {}.{} = {} for this run (now {})", entry.group, entry.id, raw,
+                 entry.save());
+        ++applied;
+    }
+    LOG_INFO(Config, "Applied {} setting(s) from {}", applied, s_launch_config_path);
+}
+
+} // namespace
+
+void SetLaunchConfig(const std::string& path) {
+    s_launch_config_path = path;
+}
+
 void ApplyPerGameConfig(std::uint64_t program_id) {
     ClearPerGameConfig();
     if (program_id == 0) {
@@ -673,12 +726,14 @@ void ApplyPerGameConfig(std::uint64_t program_id) {
     FileUtil::ReadFileToString(true, PerGameConfigPath(program_id), ini_buffer);
     if (ini_buffer.empty()) {
         LOG_INFO(Config, "No setting overrides for title {:016X}", program_id);
+        ApplyLaunchConfig();
         return;
     }
     INIReader ini{ini_buffer.c_str(), ini_buffer.size()};
     if (ini.ParseError() < 0) {
         LOG_WARNING(Config, "Failed to parse {}",
                     PerGameConfigPath(program_id));
+        ApplyLaunchConfig();
         return;
     }
 
@@ -697,6 +752,7 @@ void ApplyPerGameConfig(std::uint64_t program_id) {
         ++applied;
     }
     LOG_INFO(Config, "Applied {} setting override(s) for title {:016X}", applied, program_id);
+    ApplyLaunchConfig();
 }
 
 void SavePerGameConfig() {
@@ -712,10 +768,20 @@ void SavePerGameConfig() {
         if (!entry.IsOverridden()) {
             continue;
         }
+        std::string value = entry.save();
+        // A value this run was started with stays out of the title's file: what the file had
+        // goes back, unless the setting was changed since.
+        if (const auto launch = s_launch_overrides.find(std::string{entry.group} + '.' + entry.id);
+            launch != s_launch_overrides.end() && launch->second.value == value) {
+            if (launch->second.from_file.empty()) {
+                continue;
+            }
+            value = launch->second.from_file;
+        }
         if (bodies.find(entry.group) == bodies.end()) {
             order.emplace_back(entry.group);
         }
-        bodies[entry.group] += std::string{entry.id} + " = " + entry.save() + '\n';
+        bodies[entry.group] += std::string{entry.id} + " = " + value + '\n';
         ++overrides;
     }
 

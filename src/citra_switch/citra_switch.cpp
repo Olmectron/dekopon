@@ -700,7 +700,26 @@ int main(int argc, char* argv[]) {
     SwitchFrontend::InitializeInput();
     SWITCH2_BOOT_MARK("04 input ready - entering menu loop");
 
-    std::string pending_rom = (argc > 1 && argv[1] != nullptr) ? argv[1] : std::string{};
+    // The ROM: argv[1], or after --game (a launcher's plugin); --game-config <ini> names settings
+    // for this run, in the form of config/custom/<title id>.ini. A path from the card's root
+    // ("/roms/3ds/x.3ds") is taken as sdmc:.
+    std::string pending_rom;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i] != nullptr ? argv[i] : "";
+        if ((arg == "--game" || arg == "--game-config") && i + 1 < argc && argv[i + 1] != nullptr) {
+            std::string value = argv[++i];
+            if (!value.empty() && value.front() == '/') {
+                value = "sdmc:" + value;
+            }
+            if (arg == "--game") {
+                pending_rom = std::move(value);
+            } else {
+                SwitchFrontend::SetLaunchConfig(value);
+            }
+        } else if (pending_rom.empty() && !arg.empty() && arg.rfind("--", 0) != 0) {
+            pending_rom = arg.front() == '/' ? "sdmc:" + arg : arg;
+        }
+    }
     // A ROM given as the argument (a game's own entry: tools/hybrid/make_game_entry.py, or a
     // forwarder) opens like a 3ds-nx port: the launch screen, the game, and back to where it
     // was started from when the game ends, without the library in between.
