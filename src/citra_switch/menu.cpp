@@ -1705,7 +1705,6 @@ private:
 
     // The zoom's Game Settings: the per-game options; leaving them comes back to the zoom.
     void OpenZoomSettings() {
-        zoom_facts_stale = true; // Its Settings line may say something else then.
         OpenPerGameSettings();
     }
 
@@ -4420,6 +4419,7 @@ private:
         if (filtered.empty()) {
             return;
         }
+        zoom_facts_stale = true; // The zoom's Settings line may say something else after.
         const GameEntry& game = games[filtered[selected]];
         if (game.program_id == 0) {
             ShowNotice("This title has no title ID to attach settings to", true);
