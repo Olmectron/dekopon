@@ -910,11 +910,23 @@ struct ShelfView {
     float look_scale{1.0f};     // Forward: nearer or farther (ZL / ZR).
     float look_x{}, look_y{};   // Forward: the view moved sideways and up or down, pixels.
     bool loop{}; // Endless: past the last game the first comes again (position runs on past count).
+    /// The place of the selected game, which `position` eases towards: it is the one that
+    /// turns over and comes forward, even while the shelf is still sliding to it.
+    /// kNoPlace: the place nearest `position`.
+    int selected{kNoPlace};
+
+    static constexpr int kNoPlace = -0x7FFFFFFF;
 };
 
 /// The game a place on an endless shelf shows (a place's index runs on past either end).
 inline int ShelfIndex(const ShelfView& v, int place) {
     return v.loop && v.count > 0 ? ((place % v.count) + v.count) % v.count : place;
+}
+
+/// The place of the selected game (ShelfView::selected).
+inline int ShelfSelected(const ShelfView& v) {
+    return v.selected != ShelfView::kNoPlace ? v.selected
+                                             : static_cast<int>(std::lround(v.position));
 }
 
 inline float ShelfCaseHeight(const ShelfView& v) {
@@ -991,6 +1003,7 @@ inline void DrawShelfCases(Canvas& c, Font& font, const ShelfView& v,
     const float cx = v.x + v.w / 2.0f;
     const float floor = ShelfFloorY(v);
     const int centre = static_cast<int>(std::lround(v.position));
+    const int chosen = ShelfSelected(v);
     const u32 shade_to = g_theme_light ? kColShelfHorizon : MakeColor(0, 0, 0);
     const float wobble_on = g_shelf_floating ? 1.0f : 0.0f;
     constexpr float half_pi = 1.5707963f;
@@ -1002,7 +1015,9 @@ inline void DrawShelfCases(Canvas& c, Font& font, const ShelfView& v,
         const float t = std::min(ad, 1.0f);
         const float ease = t * t * (3.0f - 2.0f * t);
         const float beyond = std::max(0.0f, ad - 1.0f);
-        const float sway = wobble_on * std::sin(v.time * 1.2f + index * 2.1f);
+        // Each game sways to its own beat: the game's, not its place's, so the beat carries
+        // on when an endless shelf's places are counted again from the games' own.
+        const float sway = wobble_on * std::sin(v.time * 1.2f + ShelfIndex(v, index) * 2.1f);
         BoxPose p;
         switch (v.style) {
         case ShelfStyle::Bookshelf: {
@@ -1072,7 +1087,7 @@ inline void DrawShelfCases(Canvas& c, Font& font, const ShelfView& v,
         if (!v.loop && (index < 0 || index >= v.count)) {
             return;
         }
-        const bool selected = index == centre;
+        const bool selected = index == chosen;
         BoxPose p = pose_for(index);
         if (pile && !selected && index - v.position + 4.0f < -0.4f) {
             return; // Under the floor: the pile goes on, out of sight.
@@ -1091,30 +1106,37 @@ inline void DrawShelfCases(Canvas& c, Font& font, const ShelfView& v,
         }
     };
 
+    // Every place but the selected game's, which is drawn last, over the rest.
+    const auto others = [&](bool mirror) {
+        for (int k = reach; k >= 1; --k) {
+            for (const int place : {centre - k, centre + k}) {
+                if (place != chosen) {
+                    draw(place, mirror);
+                }
+            }
+        }
+        if (centre != chosen) {
+            draw(centre, mirror);
+        }
+    };
     if (pile) {
         // Bottom to top, so each case covers the one under it.
         for (int k = -reach; k <= reach; ++k) {
-            if (centre + k != centre) {
+            if (centre + k != chosen) {
                 draw(centre + k, false);
             }
         }
     } else {
         if (g_shelf_reflections) {
-            for (int k = reach; k >= 1; --k) {
-                draw(centre - k, true);
-                draw(centre + k, true);
-            }
+            others(true);
         }
-        for (int k = reach; k >= 1; --k) {
-            draw(centre - k, false);
-            draw(centre + k, false);
-        }
+        others(false);
     }
     DimShelf(c, v, shade_to);
     if (g_shelf_reflections && v.zoom < 0.5f) {
-        draw(centre, true);
+        draw(chosen, true);
     }
-    draw(centre, false);
+    draw(chosen, false);
 }
 
 /// Draws the shelf. `get` supplies each game on demand, so nothing is built for games that are
@@ -1133,24 +1155,30 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
     const float cx = v.x + v.w / 2.0f;
     const float floor = ShelfFloorY(v);
     const int centre = static_cast<int>(std::lround(v.position));
+    const int chosen = ShelfSelected(v);
     constexpr int reach = 5;
     // Covers darken into the backdrop: towards black on dark, towards the floor on light.
     const u32 shade_to = g_theme_light ? kColShelfHorizon : MakeColor(0, 0, 0);
     static Image icon_image; // Reused: an icon is copied into it to be drawn like a cover.
 
     const auto draw_one = [&](int index) {
+        if (!v.loop && (index < 0 || index >= v.count)) {
+            return;
+        }
+        const int game = ShelfIndex(v, index);
         const float d = index - v.position;
         const float away = std::min(std::abs(d), 1.0f);
         const ShelfPose p = PoseFor(v.style, d, cx, case_h);
-        // Games that are not selected hover, each to its own beat.
+        // Games that are not selected hover, each to its own beat (the game's, not its
+        // place's, so it carries on when an endless shelf counts its places again).
         const float bob = !g_shelf_floating ? 0.0f
                                             : away * case_h * 0.014f *
-                                                  (1.0f + std::sin(v.time * 1.7f + index * 1.9f));
+                                                  (1.0f + std::sin(v.time * 1.7f + game * 1.9f));
         const float gap = p.lift + bob;
         const bool left_side = d < 0;
 
-        const ShelfItem item = get(ShelfIndex(v, index));
-        const bool selected = index == centre;
+        const ShelfItem item = get(game);
+        const bool selected = index == chosen;
         const float turn = selected ? v.flip : 0.0f;
         const bool show_back = turn > 0.5f;
         // Turning about the vertical axis: the case narrows to nothing, then widens again
@@ -1237,7 +1265,7 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
         q.h1 = p.h_near + (h_right - p.h_near) * away;
         if (g_shelf_floating && g_shelf_cases && !selected) {
             // Hovering turns them a touch to and fro, enough to catch a side.
-            const float lean = 0.022f * away * std::sin(v.time * 1.25f + index * 2.1f);
+            const float lean = 0.022f * away * std::sin(v.time * 1.25f + game * 2.1f);
             q.h0 *= 1.0f + lean;
             q.h1 *= 1.0f - lean;
         }
@@ -1302,17 +1330,17 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
 
     // Far to near, so nearer covers overlap the ones behind; the selected one goes last.
     for (int k = reach; k >= 1; --k) {
-        if (v.loop || centre - k >= 0) {
-            draw_one(centre - k);
-        }
-        if (v.loop || centre + k < v.count) {
-            draw_one(centre + k);
+        for (const int place : {centre - k, centre + k}) {
+            if (place != chosen) {
+                draw_one(place);
+            }
         }
     }
-    DimShelf(c, v, shade_to);
-    if (v.loop || (centre >= 0 && centre < v.count)) {
+    if (centre != chosen) {
         draw_one(centre);
     }
+    DimShelf(c, v, shade_to);
+    draw_one(chosen);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1506,6 +1534,7 @@ struct HomeView {
     int screen_h{};
     ShelfStyle style{ShelfStyle::Coverflow};
     float position{};
+    int selected{ShelfView::kNoPlace}; // The selected game's place (ShelfView::selected).
     int count{};
     bool loop{}; // An endless shelf (ShelfView::loop).
     float flip{};
@@ -1577,6 +1606,7 @@ inline HomeLayout DrawHome(Canvas& c, Font& font, const HomeView& v,
     shelf.h = l.shelf_h;
     shelf.style = v.style;
     shelf.position = v.position;
+    shelf.selected = v.selected;
     shelf.count = v.count;
     shelf.loop = v.loop;
     shelf.flip = v.flip;

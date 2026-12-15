@@ -1812,6 +1812,9 @@ private:
         view.screen_h = g_screen_h;
         view.style = LibraryStyle();
         view.position = shelf_pos;
+        // The selected game turns over and comes forward, not whichever the sliding shelf
+        // has nearest the middle.
+        view.selected = selected + shelf_lap * std::max(count, 1);
         view.count = count;
         view.loop = ShelfLoops();
         view.flip = shelf_flip;
