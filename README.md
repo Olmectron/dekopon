@@ -122,6 +122,32 @@ Everything lives under `/switch/toronja/` (changeable in the options):
 
 Save backups use Checkpoint's layout under `sdmc:/3ds/Checkpoint/`, so a real 3DS can read them.
 
+## Games on a USB drive or a PC
+
+Both are read-only, and both are a second ROM folder: in **Folders**, choose **Second ROM Folder**, press A, then B
+until the list of devices, and pick the drive (`ums0:`) or the PC (`pc:`); open the folder that holds your games and
+press +. The library then lists them beside those of the SD card.
+
+**A USB drive.** Plug it in before or after starting Toronja; the drive's name is shown when it is ready, and the library
+follows it when it is put in or taken out. Keep it in while a game from it runs. Use FAT32 or exFAT (exFAT for a `.3ds`
+or `.cci` of more than 4 GB). On Switch 1 this is libusbhsfs, as before. On Switch 2 it is nx2-flow's reader over
+usb:hs (*experimental, not yet tried on a console*): one drive, its first partition, up to 2 TB, read in the small
+transfers known to work, so slower than the SD card; it writes nothing to the drive. A drive held by another program (a
+kaiHEN that serves a game from it) is said as such: restart the console to use it here. What the drive answered is
+written to `/switch/toronja/log/usb.txt`.
+
+**A PC on the local network** (both consoles, *experimental*). On the PC, serve the folder of your games with the
+[nx2-flow companion](https://github.com/Olmectron/nx2-flow-companion) (*Serve games*) or with the nx2 fork of kaiHEN's
+`tools/net_image_server.py`:
+
+    python3 net_image_server.py <folder of games> <this PC's address> [port]
+
+It listens on TCP port **28380** (let it through the PC's firewall) and only reads, only that folder. In Toronja, turn
+on **Settings > Library & Covers > PC On The Network** and set **PC Address** to the PC's address (`192.168.1.20`, or
+`192.168.1.20:28380` for another port); only addresses of a local network (10.x, 172.16-31.x, 192.168.x) are taken.
+Then choose a folder of `pc:` as above. A PC that does not answer is said in a notice. A cable beats Wi-Fi: a game
+reads its data from the PC as it plays, and a dropped connection is tried again only for a moment.
+
 ## Toronja Link
 
 <p align="center">
@@ -268,7 +294,10 @@ Toronja is built on the work of many people. Thank you to all of them.
   `dkgl`, an OpenGL layer on deko3d kept in `src/video_core/renderer_opengl/dkgl` for a future
   port (not built yet). EUPL-1.2.
 - **[nx2-flow](https://github.com/Olmectron/nx2-flow)** by Olmectron: the shelf improvements of the
-  library (easing, made-up covers, the endless shelf, the pressed ring and more).
+  library (easing, made-up covers, the endless shelf, the pressed ring and more); usbms, the reader of a USB drive
+  on Switch 2 (usb:hs, SCSI and partitions), and the NXN1 client for games from a PC. GPL-2.0-or-later.
+- **[FatFs](http://elm-chan.org/fsw/ff/)** R0.16 by ChaN: FAT32 and exFAT on a USB drive on Switch 2, read-only.
+  FatFs licence (BSD-style).
 - **[lsfg-nx](https://github.com/PalindromicBreadLoaf/lsfg-nx)** and
   **[lsfg-vk](https://github.com/PancakeTAS/lsfg-vk)**: frame generation; the code is in the tree
   but not built into Toronja's binaries. GPL-3.0-or-later.
