@@ -4923,8 +4923,10 @@ private:
 
     void Draw() {
         Canvas& c = canvas;
-        c.Clear(kColBg);
         if (!ShelfMode()) {
+            // The shelf's backdrop covers the whole screen itself: clearing it first only
+            // cost a full-screen fill a frame.
+            c.Clear(kColBg);
             DrawHintBar(c);
         }
         if (PerGameOpen()) {
