@@ -45,6 +45,8 @@ add_executable(citra_switch
     horizon_sys_stubs.cpp
     input.cpp
     input.h
+    direct_launch.cpp
+    direct_launch.h
     launch_screen.cpp
     launch_screen.h
     menu.cpp

@@ -18,6 +18,7 @@
 #include "citra_switch/updater.h"
 #include "citra_switch/config.h"
 #include "citra_switch/covers.h"
+#include "citra_switch/direct_launch.h"
 #include "video_core/shader_precompile.h"
 #include "citra_switch/game_share.h"
 #include "citra_switch/input.h"
@@ -712,7 +713,16 @@ int main(int argc, char* argv[]) {
     std::string pending_rom;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i] != nullptr ? argv[i] : "";
-        if ((arg == "--game" || arg == "--game-config") && i + 1 < argc && argv[i + 1] != nullptr) {
+        if (arg == "--pc" && i + 1 < argc && argv[i + 1] != nullptr) {
+            // The PC a launcher found, for this run only: pc:/... works whatever is saved.
+            const std::string address = argv[++i];
+            if (SwitchFrontend::IsValidPcAddress(address)) {
+                SwitchFrontend::SetPcForThisRun(address);
+            } else {
+                std::printf("Ignoring --pc %s: not a local network address\n", address.c_str());
+            }
+        } else if ((arg == "--game" || arg == "--game-config") && i + 1 < argc &&
+                   argv[i + 1] != nullptr) {
             std::string value = argv[++i];
             if (!value.empty() && value.front() == '/') {
                 value = "sdmc:" + value;
@@ -746,9 +756,13 @@ int main(int argc, char* argv[]) {
         }
 
         if (!rom.empty()) {
-            if (direct_launch &&
-                SwitchFrontend::RunLaunchScreen(pad, rom) == SwitchFrontend::LaunchChoice::Quit) {
-                break;
+            if (direct_launch) {
+                // A drive to wait for, a CIA to install (or find installed), a PC to reach.
+                rom = SwitchFrontend::PrepareDirectLaunch(pad, rom);
+                if (rom.empty() || SwitchFrontend::RunLaunchScreen(pad, rom) ==
+                                       SwitchFrontend::LaunchChoice::Quit) {
+                    break;
+                }
             }
             SwitchFrontend::RecordLastGame(rom);
             SwitchFrontend::ReleaseCovers(); // The game needs that memory; the shelf reloads them.

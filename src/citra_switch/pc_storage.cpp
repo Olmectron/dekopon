@@ -89,6 +89,11 @@ struct PcFile {
 std::mutex g_mutex; // Everything below.
 bool g_on = false;
 std::string g_address;
+// --pc <address> (a launcher's): the PC used for this run, with the saved setting kept aside, so
+// the settings page and config.ini still see and keep the user's own.
+bool g_for_this_run = false;
+bool g_saved_on = false;
+std::string g_saved_address;
 int g_fd = -1;
 std::string g_open_path; // The file the PC has open for this connection.
 bool g_failing = false;
@@ -486,11 +491,15 @@ void ShutdownPcStorage() {
 
 bool IsPcSourceOn() {
     const std::lock_guard lock{g_mutex};
-    return g_on;
+    return g_for_this_run ? g_saved_on : g_on;
 }
 
 void SetPcSourceOn(bool on) {
     const std::lock_guard lock{g_mutex};
+    if (g_for_this_run) {
+        g_saved_on = on;
+        return;
+    }
     if (g_on != on) {
         g_on = on;
         Changed();
@@ -499,7 +508,7 @@ void SetPcSourceOn(bool on) {
 
 std::string GetPcAddress() {
     const std::lock_guard lock{g_mutex};
-    return g_address;
+    return g_for_this_run ? g_saved_address : g_address;
 }
 
 void SetPcAddress(const std::string& address) {
@@ -509,10 +518,31 @@ void SetPcAddress(const std::string& address) {
                        [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }),
         text.end());
     const std::lock_guard lock{g_mutex};
+    if (g_for_this_run) {
+        g_saved_address = std::move(text);
+        return;
+    }
     if (g_address != text) {
         g_address = std::move(text);
         Changed();
     }
+}
+
+void SetPcForThisRun(const std::string& address) {
+    std::string text = address;
+    text.erase(
+        std::remove_if(text.begin(), text.end(),
+                       [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }),
+        text.end());
+    const std::lock_guard lock{g_mutex};
+    if (!g_for_this_run) {
+        g_saved_on = g_on;
+        g_saved_address = g_address;
+        g_for_this_run = true;
+    }
+    g_on = true;
+    g_address = std::move(text);
+    Changed();
 }
 
 bool IsValidPcAddress(const std::string& address) {

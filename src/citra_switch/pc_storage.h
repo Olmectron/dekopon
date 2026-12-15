@@ -23,6 +23,9 @@ bool IsPcSourceOn();
 void SetPcSourceOn(bool on);
 std::string GetPcAddress();
 void SetPcAddress(const std::string& address);
+/// The PC at this address for this run only, whatever the saved setting is (--pc, from a launcher
+/// such as nx2-flow). The settings page and config.ini keep the saved one.
+void SetPcForThisRun(const std::string& address);
 
 // "a.b.c.d" or "a.b.c.d:port", an address of a private network (10/8, 172.16/12, 192.168/16).
 bool IsValidPcAddress(const std::string& address);

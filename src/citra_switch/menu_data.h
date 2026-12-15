@@ -126,6 +126,9 @@ std::vector<FileEntry> ListCameraImages();
 
 // Installs `path` into the emulated NAND/SD title tree, calling `progress` with
 // (bytes_written, total_bytes) as it runs.
+/// The title ID a CIA installs (its TMD's). False when it can't be read.
+bool ReadCiaTitleId(const std::string& path, std::uint64_t& title_id);
+
 InstallResult InstallCia(const std::string& path,
                          const std::function<void(std::size_t, std::size_t)>& progress);
 

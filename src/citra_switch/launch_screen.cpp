@@ -169,8 +169,8 @@ LaunchChoice RunLaunchScreen(PadState& pad, const std::string& rom) {
                        v, 22, r == RowRenderer ? kColAccent : kColText);
         }
         if (sel == RowRenderer) {
-            const char* note = "Vulkan: the one that works. deko3d: unfinished, 3D stays black. "
-                               "Software: slow, but no GPU driver.";
+            const char* note = "Vulkan: the default. deko3d: dekopon's renderer, newer, may be "
+                               "faster. Software: slow, but no GPU driver.";
             font->Draw(canvas, x, top + RowStart * (row_h + gap) + 6, note, 18, kColTextDim);
         }
         constexpr int bw = 360, bh = 64;
