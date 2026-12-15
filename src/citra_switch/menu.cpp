@@ -1608,9 +1608,10 @@ private:
     }
 
     // The shelf goes round without end (nx2-flow's endless shelf): past the last game the
-    // first comes again, either way. Not in a pile, whose games go under the floor.
+    // first comes again, either way. Not in a pile, whose games go under the floor, nor
+    // when the Endless Shelf setting is off.
     bool ShelfLoops() const {
-        return filtered.size() > 1 && LibraryStyle() != ShelfStyle::Pile;
+        return filtered.size() > 1 && LibraryStyle() != ShelfStyle::Pile && IsShelfEndlessOn();
     }
 
     // Moves the selection by `n` games; on an endless shelf it goes round, and `shelf_lap`

@@ -878,6 +878,11 @@ void BuildGeneral(std::vector<SettingEntry>& out) {
                     "Covers stand as game cases with a side and a spine, rather than as "
                     "flat pictures."},
                    IsShelfCasesOn, SetShelfCasesOn, true);
+    t << LocalBool("shelf_endless",
+                   {"Endless Shelf",
+                    "Past the last game the first comes again, either way, so the shelf "
+                    "goes round. Off, it stops at both ends. A Pile always stops."},
+                   IsShelfEndlessOn, SetShelfEndlessOn, true);
     t << LocalBool("shelf_arrows",
                    {"Show Arrows", "The two round arrows either side of the game's name."},
                    IsShelfArrowsShown, SetShelfArrowsShown, true);
