@@ -137,7 +137,6 @@ private:
 
     OverlayDraw PrepareQuickMenu(const Layout::FramebufferLayout& layout, Frame* frame);
 
-    OverlayDraw UploadOverlay(Frame* frame, VideoCore::OverlayGeometry geometry);
 
     bool UploadOverlayVertices(Frame* frame, const std::vector<float>& verts, OverlayDraw& overlay);
     OverlayDraw UploadOverlayMesh(Frame* frame, VideoCore::OverlayMesh mesh);
