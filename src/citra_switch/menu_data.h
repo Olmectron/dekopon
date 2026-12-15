@@ -126,6 +126,8 @@ std::vector<FileEntry> ListCameraImages();
 
 // Installs `path` into the emulated NAND/SD title tree, calling `progress` with
 // (bytes_written, total_bytes) as it runs.
+/// Where an installed title's program is on the emulated SD card (it may not exist).
+std::string GetInstalledContentPath(std::uint64_t title_id);
 /// The title ID a CIA installs (its TMD's). False when it can't be read.
 bool ReadCiaTitleId(const std::string& path, std::uint64_t& title_id);
 

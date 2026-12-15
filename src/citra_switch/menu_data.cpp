@@ -490,6 +490,10 @@ std::vector<FileEntry> ListCameraImages() {
     return ListFilesByExtension(GetActiveUserDir() + "camera/", {".png", ".jpg", ".jpeg"});
 }
 
+std::string GetInstalledContentPath(std::uint64_t title_id) {
+    return Service::AM::GetTitleContentPath(Service::FS::MediaType::SDMC, title_id);
+}
+
 bool ReadCiaTitleId(const std::string& path, std::uint64_t& title_id) {
     CiaEntry entry;
     if (!ReadCiaEntry(path, entry)) {

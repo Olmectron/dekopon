@@ -6,6 +6,9 @@
 // renderer takes the window.
 
 #include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <sys/stat.h>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -15,11 +18,6 @@
 #include "citra_switch/menu.h"
 #include "citra_switch/menu_data.h"
 #include "citra_switch/ui_canvas.h"
-#include "common/file_util.h"
-#include "common/logging/log.h"
-#include "common/string_util.h"
-#include "core/hle/service/am/am.h"
-#include "core/hle/service/fs/archive.h"
 
 namespace SwitchFrontend {
 namespace {
@@ -76,7 +74,7 @@ public:
 
     /// A reason there is nothing to start: shown until A, B or + (or 8 seconds).
     void Fail(PadState& pad, const std::string& line) {
-        LOG_ERROR(Frontend, "Direct launch: {}", line);
+        std::printf("Direct launch: %s\n", line.c_str());
         const auto until = Clock::now() + std::chrono::seconds{8};
         while (appletMainLoop() && Clock::now() < until) {
             padUpdate(&pad);
@@ -118,10 +116,15 @@ std::string LeafName(const std::string& path) {
     return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
+// (Plain stat: with <switch.h> this file can't take common/ or core/ headers, whose u128 clashes.)
+bool Exists(const std::string& path) {
+    struct stat st {};
+    return stat(path.c_str(), &st) == 0;
+}
+
 std::string InstalledContent(std::uint64_t title_id) {
-    const std::string path =
-        Service::AM::GetTitleContentPath(Service::FS::MediaType::SDMC, title_id);
-    return !path.empty() && FileUtil::Exists(path) ? path : std::string{};
+    const std::string path = GetInstalledContentPath(title_id);
+    return !path.empty() && Exists(path) ? path : std::string{};
 }
 
 } // namespace
@@ -130,10 +133,10 @@ std::string PrepareDirectLaunch(PadState& pad, const std::string& rom) {
     StatusScreen screen{LeafName(rom)};
 
     // A drive just put in, or one the console mounts after the program starts.
-    if (rom.starts_with("ums") && !FileUtil::Exists(rom)) {
+    if (rom.starts_with("ums") && !Exists(rom)) {
         const auto until = Clock::now() + kUsbWait;
         bool left = false;
-        while (appletMainLoop() && Clock::now() < until && !FileUtil::Exists(rom)) {
+        while (appletMainLoop() && Clock::now() < until && !Exists(rom)) {
             padUpdate(&pad);
             if (padGetButtonsDown(&pad) & HidNpadButton_B) {
                 left = true;
@@ -145,22 +148,25 @@ std::string PrepareDirectLaunch(PadState& pad, const std::string& rom) {
         if (left) {
             return {};
         }
-        if (!FileUtil::Exists(rom)) {
+        if (!Exists(rom)) {
             screen.Fail(pad, "The USB drive with this game isn't connected, or can't be read");
             return {};
         }
     } else if (rom.starts_with("pc:")) {
         screen.Show("Asking the PC for the game...");
-        if (!FileUtil::Exists(rom)) {
+        if (!Exists(rom)) {
             screen.Fail(pad, "The PC doesn't answer, or doesn't serve this game");
             return {};
         }
-    } else if (!rom.empty() && rom.find("://") == std::string::npos && !FileUtil::Exists(rom)) {
+    } else if (!rom.empty() && rom.find("://") == std::string::npos && !Exists(rom)) {
         screen.Fail(pad, "This game isn't there: " + rom);
         return {};
     }
 
-    const std::string extension = Common::ToLower(rom.substr(std::min(rom.size(), rom.rfind('.'))));
+    std::string extension = rom.substr(std::min(rom.size(), rom.rfind('.')));
+    for (char& c : extension) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
     if (extension != ".cia" && extension != ".zcia") {
         return rom;
     }
@@ -172,7 +178,8 @@ std::string PrepareDirectLaunch(PadState& pad, const std::string& rom) {
         return {};
     }
     if (std::string installed = InstalledContent(title_id); !installed.empty()) {
-        LOG_INFO(Frontend, "Direct launch: {:016X} is installed, starting it", title_id);
+        std::printf("Direct launch: %016llX is installed, starting it\n",
+                    static_cast<unsigned long long>(title_id));
         return installed;
     }
     auto last_frame = Clock::time_point{};
