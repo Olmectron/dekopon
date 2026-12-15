@@ -30,7 +30,7 @@
 #include "core/frontend/emu_window.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 
-#if defined(__SWITCH__) && !defined(__SWITCH2__)
+#ifdef __SWITCH__
 #include <cstdlib>
 #if defined(__SWITCH2__)
 // OunceVK is linked statically and exports the standard Vulkan loader entry.
@@ -114,13 +114,8 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL DebugReportCallback(vk::DebugReportFlagsEX
 
 std::shared_ptr<Common::DynamicLibrary> OpenLibrary(
     [[maybe_unused]] Frontend::GraphicsContext* context) {
-#if defined(__SWITCH2__)
-    auto library = std::make_shared<Common::DynamicLibrary>();
-    if (!library->Load("libouncevk.so.1")) {
-        LOG_CRITICAL(Render_Vulkan, "Could not open libouncevk.so.1: {}", library->GetLoadError());
-    }
-    return library;
-#elif defined(__SWITCH__)
+#if defined(__SWITCH__)
+    // Both drivers are linked in: OunceVK on Switch 2, NXVK on Switch 1.
     return std::make_shared<Common::DynamicLibrary>();
 #else
 #ifdef ANDROID

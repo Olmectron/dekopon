@@ -445,7 +445,7 @@ bool ReadRomInfo(const std::string& path, u64& program_id, std::string& title) {
     }
     program_id = 0;
     loader->ReadProgramId(program_id);
-    loader->ReadTitle(title);
+    loader->ReadTitle(title, true);
     return program_id != 0;
 }
 

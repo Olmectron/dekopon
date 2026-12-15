@@ -8,6 +8,12 @@
 
 namespace Common::Horizon {
 
+// The sizes Toronja's windows use: handheld, and docked (1080p on both consoles).
+inline constexpr std::uint32_t HandheldWidth = 1280;
+inline constexpr std::uint32_t HandheldHeight = 720;
+inline constexpr std::uint32_t DockedWidth = 1920;
+inline constexpr std::uint32_t DockedHeight = 1080;
+
 struct OutputSize {
     std::uint32_t width;
     std::uint32_t height;
