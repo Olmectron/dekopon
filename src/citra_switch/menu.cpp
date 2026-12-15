@@ -29,6 +29,7 @@
 #include "citra_switch/input.h"
 #include "citra_switch/menu.h"
 #include "citra_switch/menu_data.h"
+#include "citra_switch/pc_storage.h"
 #include "citra_switch/rail_icons.h"
 #include "citra_switch/save_manager.h"
 #include "citra_switch/settings_menu.h"
@@ -944,6 +945,12 @@ public:
                 HandleUsbStorageChange();
             }
             if (std::string why; !install_active && ConsumeUsbStorageFailure(why)) {
+                ShowNotice(why, true);
+            }
+            if (!install_active && ConsumePcStorageChange()) {
+                HandlePcStorageChange();
+            }
+            if (std::string why; ConsumePcStorageNotice(why)) {
                 ShowNotice(why, true);
             }
 
@@ -2382,6 +2389,16 @@ private:
         }
 
         if (roms_dir_2_present != was_present && !paths.roms_dir_2.empty() && !paths_dirty) {
+            ShowBusy("Refreshing library...");
+            Rescan();
+        }
+    }
+
+    // The PC turned on or off, or another address: a second ROM folder on "pc:" holds other
+    // games now (or none). Path edits in progress are left alone, as for a USB drive.
+    void HandlePcStorageChange() {
+        RefreshRomsDir2Presence();
+        if (paths.roms_dir_2.starts_with("pc:") && !paths_dirty) {
             ShowBusy("Refreshing library...");
             Rescan();
         }
@@ -3838,8 +3855,35 @@ private:
             InstallUniqueData(static_cast<UniqueDataFile>(
                 static_cast<int>(modal) - static_cast<int>(SettingsModal::InstallSecureInfo)));
             break;
+        case SettingsModal::PcAddress:
+            EditPcAddress();
+            break;
         default:
             break;
+        }
+    }
+
+    // Settings > Library > PC Address. A new address is tried at once when the PC is on.
+    void EditPcAddress() {
+        const auto text = PromptSettingText("PC address", "192.168.1.20 or 192.168.1.20:28380",
+                                            GetPcAddress(), 21);
+        if (!text) {
+            return;
+        }
+        if (!text->empty() && !IsValidPcAddress(*text)) {
+            ShowNotice("Enter the PC's address on the local network, like 192.168.1.20", true);
+            return;
+        }
+        SetPcAddress(*text);
+        settings_dirty = true;
+        if (text->empty() || !IsPcSourceOn()) {
+            return;
+        }
+        ShowBusy("Connecting to the PC...");
+        if (std::string why; TestPcConnection(why)) {
+            ShowNotice("The PC at " + GetPcAddress() + " is serving games", false);
+        } else {
+            ShowNotice(why, true);
         }
     }
 

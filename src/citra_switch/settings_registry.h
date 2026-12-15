@@ -84,6 +84,7 @@ enum class SettingsModal {
     InstallFriendCodeSeed,
     InstallOtp,
     InstallMovable,
+    PcAddress,
 };
 
 namespace EntryFlag {

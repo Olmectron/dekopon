@@ -53,6 +53,8 @@ add_executable(citra_switch
     menu_data.h
     overlay_menu.cpp
     overlay_menu.h
+    pc_storage.cpp
+    pc_storage.h
     rail_icons.h
     readonly_devoptab.cpp
     readonly_devoptab.h
