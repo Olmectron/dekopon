@@ -87,27 +87,42 @@ void ShutdownMenuFont() {
 }
 
 
-struct Repeater {
-    int held_frames[4]{};
+enum { DirUp = 1, DirDown = 2, DirLeft = 4, DirRight = 8 };
 
-    // Returns a bitmask of directions that should act this frame.
-    u32 Step(bool up, bool down, bool left, bool right) {
-        const bool active[4] = {up, down, left, right};
+// A direction held repeats (nx2-flow's Repeat): at once, again after 0.38 s, then every
+// 0.09 s. By the clock, not by frames, so a slow frame doesn't slow the cursor down.
+struct Repeater {
+    u64 next[4]{}; // Tick at which a held direction acts again; 0 while it is not held.
+
+    // `pressed`: the directions newly pressed this frame, `held`: those held now (DirUp...).
+    // Returns the directions that act this frame.
+    u32 Step(u32 pressed, u32 held) {
+        const u64 now = armGetSystemTick();
+        const u64 first = armNsToTicks(380'000'000ULL), then = armNsToTicks(90'000'000ULL);
         u32 fired = 0;
         for (int d = 0; d < 4; ++d) {
-            if (!active[d]) {
-                held_frames[d] = 0;
-                continue;
-            }
-            const int f = held_frames[d]++;
-            if (f == 0 || (f >= 24 && (f - 24) % 5 == 0)) {
-                fired |= 1u << d;
+            const u32 bit = 1u << d;
+            if ((pressed & bit) || ((held & bit) && next[d] == 0)) {
+                // Pressed, or held without a press being seen (a stick pushed over).
+                next[d] = now + first;
+                fired |= bit;
+            } else if (!(held & bit)) {
+                next[d] = 0;
+            } else if (now >= next[d]) {
+                // After a long frame the next one comes a step from now, not in a burst.
+                next[d] = std::max(next[d] + then, now + then / 2);
+                fired |= bit;
             }
         }
         return fired;
     }
+
+    // A stick (or anything held without press events): its directions as held.
+    u32 Step(bool up, bool down, bool left, bool right) {
+        return Step(0, (up ? DirUp : 0) | (down ? DirDown : 0) | (left ? DirLeft : 0) |
+                           (right ? DirRight : 0));
+    }
 };
-enum { DirUp = 1, DirDown = 2, DirLeft = 4, DirRight = 8 };
 
 u32 NavMask(const MenuDirections& d) {
     return (d.up ? DirUp : 0) | (d.down ? DirDown : 0) | (d.left ? DirLeft : 0) |
@@ -940,6 +955,12 @@ public:
                 .left = (down & HidNpadButton_Left) != 0,
                 .right = (down & HidNpadButton_Right) != 0,
             });
+            const MenuDirections dpad_held = RotateMenuDirections({
+                .up = (held & HidNpadButton_Up) != 0,
+                .down = (held & HidNpadButton_Down) != 0,
+                .left = (held & HidNpadButton_Left) != 0,
+                .right = (held & HidNpadButton_Right) != 0,
+            });
             const MenuDirections stick = RotateMenuDirections({
                 .up = ls.y > dz,
                 .down = ls.y < -dz,
@@ -947,8 +968,8 @@ public:
                 .right = ls.x > dz,
             });
             // Rows that cycle a value take `dpad_nav`, so a stray nudge while scrolling with the
-            // stick cannot change a setting.
-            const u32 dpad_nav = NavMask(dpad);
+            // stick cannot change a setting. A d-pad button held repeats, as the stick does.
+            const u32 dpad_nav = dpad_repeater.Step(NavMask(dpad), NavMask(dpad_held));
             const u32 nav =
                 dpad_nav | repeater.Step(stick.up, stick.down, stick.left, stick.right);
 
@@ -1955,7 +1976,8 @@ private:
     std::array<int, NumCategories> per_game_sel{};
     std::array<int, NumCategories> per_game_scroll{};
 
-    Repeater repeater;
+    Repeater repeater;      // The left stick.
+    Repeater dpad_repeater; // The d-pad.
     Framebuffer fb{};
     PadState* pad_state = nullptr;
     u64 held = 0; // This frame's held buttons.
@@ -4578,8 +4600,11 @@ private:
             const u64 down = padGetButtonsDown(pad_state);
             const HidAnalogStickState ls = padGetStickPos(pad_state, 0);
             constexpr int dz = 12000;
-            const u32 nav = rep.Step((down & HidNpadButton_Up) || ls.y > dz,
-                                     (down & HidNpadButton_Down) || ls.y < -dz, false, false);
+            const u64 held_now = padGetButtons(pad_state);
+            const u32 nav = rep.Step(((down & HidNpadButton_Up) ? DirUp : 0) |
+                                         ((down & HidNpadButton_Down) ? DirDown : 0),
+                                     ((held_now & HidNpadButton_Up) || ls.y > dz ? DirUp : 0) |
+                                         ((held_now & HidNpadButton_Down) || ls.y < -dz ? DirDown : 0));
 
             const std::string parent = dir.empty() ? "" : ParentDirectory(dir);
             // Row 0 is ".." everywhere but the device list, which a device root steps up into.
