@@ -45,6 +45,8 @@ void EnsureCoverFolders();
 
 /// Forgets what is cached, including "this game has no cover" answers.
 void ResetCoverCache();
+/// Lets every cover in memory go (up to ~110 MiB on Switch 1), before a game needs the memory.
+void ReleaseCovers();
 
 /// How the library lays the games out: an index into Ui::ShelfStyle.
 int GetLibraryStyle();

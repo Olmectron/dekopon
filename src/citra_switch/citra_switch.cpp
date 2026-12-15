@@ -17,6 +17,7 @@
 #include "citra_switch/applets/swkbd.h"
 #include "citra_switch/updater.h"
 #include "citra_switch/config.h"
+#include "citra_switch/covers.h"
 #include "video_core/shader_precompile.h"
 #include "citra_switch/game_share.h"
 #include "citra_switch/input.h"
@@ -638,6 +639,11 @@ void RunGame(PadState& pad, const std::string& rom) {
         if (SwitchFrontend::ArticDisconnected()) {
             SwitchFrontend::SetMenuNotice(
                 "Artic connection failed. Please check the address and tool/server version");
+        } else if (SwitchFrontend::OutOfMemoryAtLoad()) {
+            SwitchFrontend::SetMenuNotice(
+                "Not enough memory for this game. Start Toronja as a game (hold R on one, or a "
+                "forwarder), not from the Album",
+                true);
         } else if (SwitchFrontend::LoadFailed()) {
             SwitchFrontend::SetMenuNotice("Couldn't launch. Please check keys/ROM");
         } else if (rom.starts_with("articinio://") || rom.starts_with("articinin://")) {
@@ -745,6 +751,7 @@ int main(int argc, char* argv[]) {
                 break;
             }
             SwitchFrontend::RecordLastGame(rom);
+            SwitchFrontend::ReleaseCovers(); // The game needs that memory; the shelf reloads them.
             RunGame(pad, rom);
             if (direct_launch) {
                 break;

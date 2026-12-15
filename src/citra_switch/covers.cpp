@@ -525,6 +525,14 @@ void ResetCoverCache() {
     s_cache.clear();
 }
 
+void ReleaseCovers() {
+    s_cache.clear();
+    s_load_pending.clear();
+    std::lock_guard lock(s_load_mutex);
+    s_load_queue.clear();
+    s_load_done.clear();
+}
+
 std::atomic<int> s_library_style{0};
 
 int GetLibraryStyle() {

@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
+#include <new>
 #include <string>
 #include <thread>
 #include <fmt/format.h>
@@ -20,6 +21,7 @@
 #include "citra_switch/overlay_menu.h"
 #include "common/file_util.h"
 #include "common/horizon_boost.h"
+#include "common/horizon_meminfo.h"
 #include "common/horizon_thread.h"
 #include "common/thread.h"
 #include "common/logging/log.h"
@@ -54,6 +56,8 @@ std::atomic<bool> s_stop{true};
 // This lets the menu tell a crash/bad ROM apart from a clean exit.
 std::atomic<bool> s_load_ok{false};
 std::atomic<bool> s_artic_disconnected{false};
+// Set when the game could not be given its memory (the 3DS's RAM is allocated at load).
+std::atomic<bool> s_out_of_memory{false};
 // Freezes the guest between run loop slices.
 std::atomic<bool> s_paused{false};
 // Layout requests originate on the frontend thread and are consumed by the sole GPU producer.
@@ -301,7 +305,22 @@ void EmuThread(std::string path) {
             system.InsertCartridge(GetInsertedCartridge());
         }
 
-        const Core::System::ResultStatus load_result = system.Load(*window, path);
+        LOG_INFO(Frontend, "Heap before the game: {} MiB free, {} MiB in use",
+                 Common::GetHorizonHeapFree() >> 20, Common::GetHorizonHeapInUse() >> 20);
+        Core::System::ResultStatus load_result;
+        try {
+            load_result = system.Load(*window, path);
+        } catch (const std::bad_alloc&) {
+            // The 3DS's RAM alone is over 260 MiB. Started from the Album (applet mode) the
+            // Switch gives a homebrew far less memory than as a game, and this is where it
+            // shows: say so instead of ending in a fatal error.
+            s_out_of_memory = true;
+            LOG_CRITICAL(Frontend, "Not enough memory to load '{}' ({} MiB free)", path,
+                         Common::GetHorizonHeapFree() >> 20);
+            window->DoneCurrent();
+            s_stop = true;
+            return;
+        }
         if (load_result != Core::System::ResultStatus::Success) {
             s_artic_disconnected =
                 load_result == Core::System::ResultStatus::ErrorArticDisconnected;
@@ -471,6 +490,7 @@ bool BootRom(const std::string& rom_arg) {
     VideoCore::g_precompile_skip.store(false, std::memory_order_relaxed);
     s_load_ok = false;
     s_artic_disconnected = false;
+    s_out_of_memory = false;
     s_paused = false;
     auto& system = Core::System::GetInstance();
     FileUtil::SetCurrentRomPath(path);
@@ -839,6 +859,10 @@ bool LoadFailed() {
 
 bool ArticDisconnected() {
     return s_artic_disconnected;
+}
+
+bool OutOfMemoryAtLoad() {
+    return s_out_of_memory;
 }
 
 void StopRom() {

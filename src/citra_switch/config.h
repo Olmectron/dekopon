@@ -284,6 +284,8 @@ bool LoadFailed();
 
 // True if the most recent session failed because the Artic server disconnected or was unreachable.
 bool ArticDisconnected();
+/// Whether the last game could not be given its memory (applet mode, most likely).
+bool OutOfMemoryAtLoad();
 
 // Signals the emulation thread to stop.
 void StopRom();
