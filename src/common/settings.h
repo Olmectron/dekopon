@@ -641,8 +641,14 @@ struct Values {
     SwitchableSetting<TextureFilter> texture_filter{TextureFilter::NoFilter, Keys::texture_filter};
     SwitchableSetting<TextureSampling> texture_sampling{TextureSampling::GameControlled,
                                                         Keys::texture_sampling};
+#ifdef __SWITCH__
+    // Off on the Switch: its GPU has little to spare, and the 3DS itself never filtered so.
+    SwitchableSetting<AnisotropicFiltering> anisotropic_filtering{AnisotropicFiltering::Off,
+                                                                  Keys::anisotropic_filtering};
+#else
     SwitchableSetting<AnisotropicFiltering> anisotropic_filtering{AnisotropicFiltering::X16,
                                                                   Keys::anisotropic_filtering};
+#endif
     SwitchableSetting<u16, true> delay_game_render_thread_us{0, 0, 65000,
                                                              Keys::delay_game_render_thread_us};
     SwitchableSetting<bool> simulate_3ds_gpu_timings{false, Keys::simulate_3ds_gpu_timings};

@@ -255,6 +255,15 @@ private:
             Common::StripSpaces(config->Get("Switch", "last_seen_version", ""));
         s_last_game = Common::StripSpaces(config->Get("Switch", "last_game", ""));
 
+        // Anisotropic filtering was 16x by default (dekopon's) until it became Off on the Switch:
+        // a config saved with that old default goes to Off once; after that the player's choice
+        // stands.
+        if (config->GetInteger("Switch", "anisotropy_default_off", 0) < 1 &&
+            Settings::values.anisotropic_filtering.GetValue() ==
+                Settings::AnisotropicFiltering::X16) {
+            Settings::values.anisotropic_filtering = Settings::AnisotropicFiltering::Off;
+        }
+
 #ifdef ENABLE_DEKO3D
         // The hybrid build made deko3d the renderer once (level 1). Its 3D stayed black and slow on
         // the console, so a config from then goes back to Vulkan once (level 2); after that the
@@ -340,6 +349,8 @@ private:
             out += "# 2: a config from when deko3d was the default is back on Vulkan, once\n";
             out += "hybrid_renderer_default = 2\n";
 #endif
+            out += "# 1: the old 16x default of anisotropic filtering went to Off, once\n";
+            out += "anisotropy_default_off = 1\n";
             out += "# Game started last. The library opens with it selected.\n";
             out += "last_game = " + s_last_game + '\n';
             out += "launch_count = " + std::to_string(launch_count) + '\n';
