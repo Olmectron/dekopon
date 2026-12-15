@@ -1176,9 +1176,15 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
                                                   (1.0f + std::sin(v.time * 1.7f + game * 1.9f));
         const float gap = p.lift + bob;
         const bool left_side = d < 0;
+        const bool selected = index == chosen;
+        // Wholly off the screen: not drawn, and its cover is not asked for (nor made).
+        // The selected game may come forward from there, so it always is.
+        const float reach_x = p.width / 2 + case_h * 0.10f;
+        if (!selected && (p.cx + reach_x < v.x || p.cx - reach_x > v.x + v.w)) {
+            return;
+        }
 
         const ShelfItem item = get(game);
-        const bool selected = index == chosen;
         const float turn = selected ? v.flip : 0.0f;
         const bool show_back = turn > 0.5f;
         // Turning about the vertical axis: the case narrows to nothing, then widens again
