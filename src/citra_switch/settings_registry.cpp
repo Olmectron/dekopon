@@ -29,6 +29,7 @@
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/core_timing.h"
+#include "core/hle/service/mic/mic_u.h"
 #ifdef ENABLE_LSFG
 #include "video_core/frame_generation.h"
 #include "video_core/renderer_vulkan/vk_lsfg.h"
