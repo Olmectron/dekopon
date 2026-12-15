@@ -1443,13 +1443,19 @@ private:
             for (int i = 0; i < 2; ++i) {
                 if (link_option_rect[i].Contains(tx, ty)) {
                     link_sel = i;
+                    PressedRect(link_option_rect[i]);
                     return HidNpadButton_A;
                 }
             }
             if (link_accept_rect.Contains(tx, ty)) {
+                PressedRect(link_accept_rect);
                 return HidNpadButton_A;
             }
-            return link_cancel_rect.Contains(tx, ty) ? HidNpadButton_B : 0;
+            if (link_cancel_rect.Contains(tx, ty)) {
+                PressedRect(link_cancel_rect);
+                return HidNpadButton_B;
+            }
+            return 0;
         }
         if (info_card) {
             const int last = static_cast<int>(info_card->pages.size()) - 1;
@@ -1460,9 +1466,11 @@ private:
         }
         if (confirm) {
             if (confirm_accept_rect.Contains(tx, ty)) {
+                PressedRect(confirm_accept_rect);
                 return HidNpadButton_A;
             }
             if (confirm_cancel_rect.Contains(tx, ty)) {
+                PressedRect(confirm_cancel_rect);
                 return HidNpadButton_B;
             }
             return 0;
@@ -1482,6 +1490,7 @@ private:
                 ty >= pill.y + pill.h + 6 || count == 0) {
                 continue;
             }
+            Pressed(pill.x, pill.y, pill.x + pill.w, pill.y + pill.h);
             switch (pill.action) {
             case 'A':
                 if (shelf_forward) {
@@ -1579,12 +1588,30 @@ private:
         press_y1 = y1;
     }
 
-    // The selected case, roughly where the shelf draws it.
+    // The place on the shelf of the selected game (Ui::ShelfView::selected).
+    int SelectedPlace() const {
+        return selected + shelf_lap * std::max(static_cast<int>(filtered.size()), 1);
+    }
+
+    // The selected case, where the shelf drew it on the last frame; roughly there when it
+    // was not drawn.
     void PressedCase() {
         const HomeLayout& l = home_layout;
+        const int place = SelectedPlace();
+        for (auto it = l.cases.rbegin(); it != l.cases.rend(); ++it) {
+            if (it->place == place) {
+                Pressed(static_cast<int>(it->rect.x0), static_cast<int>(it->rect.y0),
+                        static_cast<int>(it->rect.x1), static_cast<int>(it->rect.y1));
+                return;
+            }
+        }
         const int half_w = l.shelf_h * 35 / 100;
         const int cx = l.shelf_x + l.shelf_w / 2;
         Pressed(cx - half_w, l.shelf_y + l.shelf_h / 10, cx + half_w, l.shelf_y + l.shelf_h * 8 / 10);
+    }
+
+    void PressedRect(const TapRect& r) {
+        Pressed(r.x, r.y, r.x + r.w, r.y + r.h);
     }
 
     void DrawPressed(Canvas& c) {
@@ -1836,7 +1863,7 @@ private:
         view.position = shelf_pos;
         // The selected game turns over and comes forward, not whichever the sliding shelf
         // has nearest the middle.
-        view.selected = selected + shelf_lap * std::max(count, 1);
+        view.selected = SelectedPlace();
         view.count = count;
         view.loop = ShelfLoops();
         view.flip = shelf_flip;
@@ -1886,7 +1913,6 @@ private:
         view.show_title = IsShelfTitleShown();
         view.bar_style = GetShelfBarStyle();
         home_layout = DrawHome(c, g_font, view, get);
-        DrawPressed(c);
         if (banner != nullptr && shelf_zoom > 0.02f) {
             DrawBannerPanel(c, *banner, shelf_zoom);
         }
@@ -5018,6 +5044,8 @@ private:
         if (info_sheet_open) {
             DrawSettingInfo(c);
         }
+        // Over whatever was pressed, dialogs included.
+        DrawPressed(c);
     }
 
     void DrawInstallPage(Canvas& c) {

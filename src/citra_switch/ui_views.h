@@ -707,13 +707,26 @@ inline void FillBoxTriangle(Canvas& c, const Image* img, u32 solid, const BoxFac
 
 inline void DrawTextBack(Canvas& c, Font& font, const ShelfItem& item, int x, int y, int w, int h);
 
+/// Where something ended up on screen: a box round it, for a finger to find it by.
+struct ScreenRect {
+    float x0{}, y0{}, x1{}, y1{};
+
+    bool Empty() const {
+        return x1 <= x0 || y1 <= y0;
+    }
+    bool Contains(float x, float y) const {
+        return x >= x0 && x < x1 && y >= y0 && y < y1;
+    }
+};
+
 /// Draws one game as a case: front, back, spine and the plain sides, whichever of them
 /// face the eye. A full wrap supplies the back and the spine; a front-only cover gets a
 /// spine in its own colours and the text back once it is square on. A game with no cover
 /// wears its icon on the front. With `mirror_floor` at or above zero the case is drawn as
-/// its own reflection in a floor at that height.
-inline void DrawCase3D(Canvas& c, Font& font, const ShelfItem& item, const BoxPose& pose,
-                       u32 shade_to, bool smooth, float mirror_floor = -1.0f) {
+/// its own reflection in a floor at that height. Returns the box round what it drew (empty
+/// for a reflection).
+inline ScreenRect DrawCase3D(Canvas& c, Font& font, const ShelfItem& item, const BoxPose& pose,
+                             u32 shade_to, bool smooth, float mirror_floor = -1.0f) {
     static Image icon_face;
     const Image* art = item.cover != nullptr && !item.cover->Empty() ? item.cover : nullptr;
     bool wrap = art != nullptr && item.full_wrap;
@@ -792,6 +805,7 @@ inline void DrawCase3D(Canvas& c, Font& font, const ShelfItem& item, const BoxPo
         {{{-1, 1, -1}, {1, 1, -1}, {1, 1, 1}, {-1, 1, 1}}, {0, 1, 0}, 5},
     };
     const float mirror_span = H * 0.42f;
+    ScreenRect drawn{1e9f, 1e9f, -1e9f, -1e9f};
     for (const Face& face : faces) {
         BoxVertex v[4];
         for (int i = 0; i < 4; ++i) {
@@ -802,6 +816,14 @@ inline void DrawCase3D(Canvas& c, Font& font, const ShelfItem& item, const BoxPo
             (v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[1].y - v[0].y) * (v[2].x - v[0].x);
         if (facing <= 0.5f) {
             continue;
+        }
+        if (mirror_floor < 0.0f) {
+            for (const BoxVertex& vertex : v) {
+                drawn.x0 = std::min(drawn.x0, vertex.x);
+                drawn.y0 = std::min(drawn.y0, vertex.y);
+                drawn.x1 = std::max(drawn.x1, vertex.x);
+                drawn.y1 = std::max(drawn.y1, vertex.y);
+            }
         }
         const P3 n = turn(static_cast<float>(face.normal[0]), static_cast<float>(face.normal[1]),
                           static_cast<float>(face.normal[2]));
@@ -868,6 +890,7 @@ inline void DrawCase3D(Canvas& c, Font& font, const ShelfItem& item, const BoxPo
                          static_cast<int>(v[1].x - v[0].x), static_cast<int>(v[3].y - v[0].y));
         }
     }
+    return drawn.Empty() ? ScreenRect{} : drawn;
 }
 
 /// The back of a case that has no back artwork: what is known about the game, as text.
@@ -897,6 +920,13 @@ inline void DrawTextBack(Canvas& c, Font& font, const ShelfItem& item, int x, in
     }
 }
 
+/// One case as drawn: its place on the shelf (ShelfView::selected counts the same way) and
+/// the box round it on screen.
+struct ShelfHit {
+    int place{};
+    ScreenRect rect;
+};
+
 struct ShelfView {
     int x{}, y{}, w{}, h{}; // Area the shelf may use.
     ShelfStyle style{ShelfStyle::Coverflow};
@@ -914,9 +944,14 @@ struct ShelfView {
     /// turns over and comes forward, even while the shelf is still sliding to it.
     /// kNoPlace: the place nearest `position`.
     int selected{kNoPlace};
+    /// Not drawn at all: the selected game while a view of its own shows it (the zoom).
+    bool hide_selected{};
+    /// When set, every case drawn is added to it, nearest last (ShelfHit).
+    std::vector<ShelfHit>* hits{};
 
     static constexpr int kNoPlace = -0x7FFFFFFF;
 };
+
 
 /// The game a place on an endless shelf shows (a place's index runs on past either end).
 inline int ShelfIndex(const ShelfView& v, int place) {
@@ -1088,6 +1123,9 @@ inline void DrawShelfCases(Canvas& c, Font& font, const ShelfView& v,
             return;
         }
         const bool selected = index == chosen;
+        if (selected && v.hide_selected) {
+            return;
+        }
         BoxPose p = pose_for(index);
         if (pile && !selected && index - v.position + 4.0f < -0.4f) {
             return; // Under the floor: the pile goes on, out of sight.
@@ -1102,7 +1140,10 @@ inline void DrawShelfCases(Canvas& c, Font& font, const ShelfView& v,
         if (mirror) {
             DrawCase3D(c, font, item, p, shade_to, false, floor);
         } else {
-            DrawCase3D(c, font, item, p, shade_to, selected);
+            const ScreenRect drawn = DrawCase3D(c, font, item, p, shade_to, selected);
+            if (v.hits != nullptr && !drawn.Empty()) {
+                v.hits->push_back({index, drawn});
+            }
         }
     };
 
@@ -1177,6 +1218,14 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
         const float gap = p.lift + bob;
         const bool left_side = d < 0;
         const bool selected = index == chosen;
+        if (selected && v.hide_selected) {
+            return;
+        }
+        const auto hit = [&](float x0, float y0, float x1, float y1) {
+            if (v.hits != nullptr && x1 > x0 && y1 > y0) {
+                v.hits->push_back({index, {x0, y0, x1, y1}});
+            }
+        };
         // Wholly off the screen: not drawn, and its cover is not asked for (nor made).
         // The selected game may come forward from there, so it always is.
         const float reach_x = p.width / 2 + case_h * 0.10f;
@@ -1211,7 +1260,8 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
             if (g_shelf_reflections && v.zoom < 0.5f) {
                 DrawCase3D(c, font, item, forward, shade_to, false, floor);
             }
-            DrawCase3D(c, font, item, forward, shade_to, true);
+            const ScreenRect drawn = DrawCase3D(c, font, item, forward, shade_to, true);
+            hit(drawn.x0, drawn.y0, drawn.x1, drawn.y1);
             return;
         }
 
@@ -1227,6 +1277,7 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
                 DrawTextBack(c, font, item, static_cast<int>(p.cx - w / 2),
                              static_cast<int>(floor - case_h), static_cast<int>(w),
                              static_cast<int>(case_h));
+                hit(p.cx - w / 2, floor - case_h, p.cx + w / 2, floor);
                 return;
             }
             Quad q;
@@ -1234,6 +1285,7 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
             q.x1 = p.cx + side * squash / 2;
             q.h0 = q.h1 = side;
             q.top0 = q.top1 = floor - gap - side - rise;
+            hit(q.x0, q.top0, q.x1, q.top0 + side);
             if (has_icon) {
                 const Image* icon_src = item.icon_image;
                 if (icon_src == nullptr || icon_src->Empty()) {
@@ -1284,6 +1336,7 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
             u0 = show_back ? 0.0f : 1.0f - kWrapFace;
             u1 = show_back ? kWrapFace : 1.0f;
         }
+        hit(q.x0, std::min(q.top0, q.top1), q.x1, floor - gap);
         if (show_back && !item.full_wrap) {
             DrawTextBack(c, font, item, static_cast<int>(q.x0), static_cast<int>(q.top0),
                          static_cast<int>(q.x1 - q.x0), static_cast<int>(q.h0));
@@ -1541,6 +1594,7 @@ struct HomeView {
     ShelfStyle style{ShelfStyle::Coverflow};
     float position{};
     int selected{ShelfView::kNoPlace}; // The selected game's place (ShelfView::selected).
+    bool hide_selected{};              // ShelfView::hide_selected.
     int count{};
     bool loop{}; // An endless shelf (ShelfView::loop).
     float flip{};
@@ -1580,6 +1634,7 @@ struct HomeLayout {
     int shelf_x{}, shelf_y{}, shelf_w{}, shelf_h{};
     HomePill pills[5]{};
     int pill_count{};
+    std::vector<ShelfHit> cases; // Every case drawn, nearest last.
 };
 
 inline HomeLayout LayoutHome(int screen_w, int screen_h) {
@@ -1613,6 +1668,8 @@ inline HomeLayout DrawHome(Canvas& c, Font& font, const HomeView& v,
     shelf.style = v.style;
     shelf.position = v.position;
     shelf.selected = v.selected;
+    shelf.hide_selected = v.hide_selected;
+    shelf.hits = &l.cases;
     shelf.count = v.count;
     shelf.loop = v.loop;
     shelf.flip = v.flip;
