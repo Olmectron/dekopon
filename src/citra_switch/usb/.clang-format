@@ -1,0 +1,3 @@
+# usbms (nx2-flow) and FatFs (ChaN) keep their own style: the format check leaves them as they are.
+DisableFormat: true
+SortIncludes: Never

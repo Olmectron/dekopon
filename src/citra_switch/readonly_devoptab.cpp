@@ -4,10 +4,10 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
-#include <fcntl.h>
 #include <memory>
 #include <mutex>
 #include <dirent.h>
+#include <fcntl.h>
 #include <sys/iosupport.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -95,8 +95,9 @@ int ReadAt(OpenFile& f, std::uint64_t offset, std::uint8_t* out, std::size_t siz
             }
         }
         if (hit == nullptr) {
-            hit = &*std::min_element(f.pieces.begin(), f.pieces.end(),
-                                     [](const Piece& a, const Piece& b) { return a.used < b.used; });
+            hit =
+                &*std::min_element(f.pieces.begin(), f.pieces.end(),
+                                   [](const Piece& a, const Piece& b) { return a.used < b.used; });
             if (!hit->data) {
                 hit->data = std::make_unique<std::uint8_t[]>(piece);
             }
@@ -179,8 +180,7 @@ ssize_t ReadR(struct _reent* r, void* fd, char* ptr, size_t len) {
         return 0;
     }
     const std::size_t n = static_cast<std::size_t>(std::min<std::uint64_t>(len, f->size - f->pos));
-    if (const int error = ReadAt(*f, f->pos, reinterpret_cast<std::uint8_t*>(ptr), n);
-        error != 0) {
+    if (const int error = ReadAt(*f, f->pos, reinterpret_cast<std::uint8_t*>(ptr), n); error != 0) {
         return Fail(r, error);
     }
     f->pos += n;

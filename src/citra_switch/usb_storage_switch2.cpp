@@ -20,10 +20,10 @@
 #include <cstring>
 #include <mutex>
 #include <string>
-#include <sys/stat.h>
 #include <thread>
 #include <vector>
 #include <switch.h>
+#include <sys/stat.h>
 
 #include "citra_switch/readonly_devoptab.h"
 #include "citra_switch/usb/usbms.h"
@@ -257,8 +257,7 @@ public:
             return ENOENT;
         }
         const auto each = [](const char* name, int is_dir, u64 size, void* context) {
-            static_cast<std::vector<ReadOnlyEntry>*>(context)->push_back(
-                {name, is_dir != 0, size});
+            static_cast<std::vector<ReadOnlyEntry>*>(context)->push_back({name, is_dir != 0, size});
         };
         return usbms_list_plain(path.c_str(), each, &out) < 0 ? ENOENT : 0;
     }

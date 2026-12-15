@@ -18,7 +18,7 @@ namespace SwitchFrontend {
 void InitPcStorage();
 void ShutdownPcStorage();
 
-// Settings > Library: "PC On The Network" (pc_games) and "PC Address" (pc_address).
+// Settings > Library & Covers: "PC On The Network" (pc_games) and "PC Address" (pc_address).
 bool IsPcSourceOn();
 void SetPcSourceOn(bool on);
 std::string GetPcAddress();

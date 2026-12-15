@@ -16,24 +16,24 @@
 // One connection, one lock: a read of another file than the open one opens it again first.
 
 #include <algorithm>
-#include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
 #include <map>
 #include <mutex>
+#include <thread>
+#include <vector>
+#include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#include <thread>
 #include <unistd.h>
-#include <vector>
 
 #include "citra_switch/pc_storage.h"
 #include "citra_switch/readonly_devoptab.h"
@@ -48,8 +48,8 @@ constexpr const char* kDevice = "pc";
 constexpr unsigned kDefaultPort = 28380;
 constexpr std::uint32_t kOpen = 1, kRead = 2, kList = 3;
 constexpr std::uint32_t kStatusNotFound = 2;
-constexpr std::size_t kMaxRead = 1 << 20;   // The server's largest read.
-constexpr std::size_t kMaxPath = 0x300;     // The server's longest path.
+constexpr std::size_t kMaxRead = 1 << 20; // The server's largest read.
+constexpr std::size_t kMaxPath = 0x300;   // The server's longest path.
 constexpr std::uint64_t kMaxListing = 4u << 20;
 // Reads ahead in pieces of 256 KiB, as nx2-flow and kaiHEN ask a PC for a game's data.
 constexpr std::size_t kPiece = 0x40000;
@@ -106,7 +106,8 @@ bool ParseAddress(const std::string& text, sockaddr_in& out) {
     if (colon != std::string::npos) {
         const std::string digits = text.substr(colon + 1);
         if (digits.empty() || digits.size() > 5 ||
-            !std::all_of(digits.begin(), digits.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+            !std::all_of(digits.begin(), digits.end(),
+                         [](char c) { return c >= '0' && c <= '9'; })) {
             return false;
         }
         port = static_cast<unsigned>(std::atoi(digits.c_str()));
@@ -132,9 +133,8 @@ bool ParseAddress(const std::string& text, sockaddr_in& out) {
 }
 
 std::string Shown(const std::string& address) {
-    return address.find(':') == std::string::npos
-               ? address + ':' + std::to_string(kDefaultPort)
-               : address;
+    return address.find(':') == std::string::npos ? address + ':' + std::to_string(kDefaultPort)
+                                                  : address;
 }
 
 // A failure the menu is told of: once for a run of them.
@@ -192,7 +192,7 @@ int Connect(bool patient) {
     sockaddr_in to{};
     if (!ParseAddress(g_address, to)) {
         Notice(g_address.empty()
-                   ? std::string{"Set the PC's address: Settings > Library > PC Address"}
+                   ? std::string{"Set the PC's address: Settings > Library & Covers > PC Address"}
                    : "\"" + g_address + "\" isn't an address of a local network");
         return EINVAL;
     }
@@ -216,8 +216,8 @@ int Connect(bool patient) {
             if (poll(&p, 1, kConnectMs) == 1) {
                 int result = 0;
                 socklen_t length = sizeof(result);
-                error = getsockopt(fd, SOL_SOCKET, SO_ERROR, &result, &length) == 0 ? result
-                                                                                     : errno;
+                error =
+                    getsockopt(fd, SOL_SOCKET, SO_ERROR, &result, &length) == 0 ? result : errno;
             }
         }
     }
@@ -248,7 +248,8 @@ int Exchange(std::uint32_t operation, std::uint64_t offset, std::uint32_t size,
     request.operation = operation;
     request.offset = offset;
     request.size = size;
-    if (!SendAll(&request, sizeof(request)) || (!path.empty() && !SendAll(path.data(), path.size())) ||
+    if (!SendAll(&request, sizeof(request)) ||
+        (!path.empty() && !SendAll(path.data(), path.size())) ||
         !ReceiveAll(&reply, sizeof(reply)) || std::memcmp(reply.magic, "NXN1", 4) != 0) {
         return kBroken;
     }
@@ -304,8 +305,8 @@ int ListOnServer(const std::string& path, std::vector<ReadOnlyEntry>& out) {
         } else if (line.size() > 2 && line[0] == 'F' && line[1] == ' ') {
             const std::size_t space = line.find(' ', 2);
             if (space != std::string::npos && space + 1 < line.size()) {
-                out.push_back({line.substr(space + 1), false,
-                               std::strtoull(line.c_str() + 2, nullptr, 10)});
+                out.push_back(
+                    {line.substr(space + 1), false, std::strtoull(line.c_str() + 2, nullptr, 10)});
             }
         }
     }
@@ -332,7 +333,8 @@ int WithConnection(bool patient, Step&& step) {
     return EIO;
 }
 
-int GetListing(const std::string& path, bool cached_is_fine, const std::vector<ReadOnlyEntry>*& out) {
+int GetListing(const std::string& path, bool cached_is_fine,
+               const std::vector<ReadOnlyEntry>*& out) {
     if (cached_is_fine) {
         if (const auto it = g_listings.find(path);
             it != g_listings.end() && Clock::now() - it->second.at < kListingFresh) {
@@ -421,8 +423,8 @@ public:
             while (done < size) {
                 const std::size_t chunk = std::min(size - done, kMaxRead);
                 Reply reply{};
-                if (const int rc = Exchange(kRead, offset + done,
-                                            static_cast<std::uint32_t>(chunk), {}, reply);
+                if (const int rc = Exchange(kRead, offset + done, static_cast<std::uint32_t>(chunk),
+                                            {}, reply);
                     rc != 0) {
                     return rc;
                 }
@@ -502,9 +504,10 @@ std::string GetPcAddress() {
 
 void SetPcAddress(const std::string& address) {
     std::string text = address;
-    text.erase(std::remove_if(text.begin(), text.end(),
-                              [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }),
-               text.end());
+    text.erase(
+        std::remove_if(text.begin(), text.end(),
+                       [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }),
+        text.end());
     const std::lock_guard lock{g_mutex};
     if (g_address != text) {
         g_address = std::move(text);
@@ -531,9 +534,9 @@ bool TestPcConnection(std::string& why) {
     if (rc == 0) {
         return true;
     }
-    why = g_notice_pending ? g_notice
-                           : std::string{"The PC at "} + Shown(g_address) +
-                                 " answered, but isn't serving games";
+    why = g_notice_pending
+              ? g_notice
+              : std::string{"The PC at "} + Shown(g_address) + " answered, but isn't serving games";
     g_notice_pending = false;
     return false;
 }

@@ -3863,7 +3863,7 @@ private:
         }
     }
 
-    // Settings > Library > PC Address. A new address is tried at once when the PC is on.
+    // Settings > Library & Covers > PC Address. A new address is tried at once when the PC is on.
     void EditPcAddress() {
         const auto text = PromptSettingText("PC address", "192.168.1.20 or 192.168.1.20:28380",
                                             GetPcAddress(), 21);

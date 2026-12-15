@@ -981,16 +981,14 @@ void BuildGeneral(std::vector<SettingEntry>& out) {
                     "Folder. A cable is steadier than Wi-Fi."},
                    IsPcSourceOn, SetPcSourceOn, false);
     {
-        SettingEntry address =
-            Modal({"PC Address",
-                   "The PC's address on the local network, such as 192.168.1.20, or "
-                   "192.168.1.20:28380 for another port. Local network addresses only."},
-                  SettingsModal::PcAddress, [] {
-                      const std::string address = GetPcAddress();
-                      return address.empty() ? std::string{"Not set"} : address;
-                  });
-        PersistLocal<std::string>(address, "pc_address", GetPcAddress, SetPcAddress,
-                                  std::string{});
+        SettingEntry address = Modal(
+            {"PC Address", "The PC's address on the local network, such as 192.168.1.20, or "
+                           "192.168.1.20:28380 for another port. Local network addresses only."},
+            SettingsModal::PcAddress, [] {
+                const std::string address = GetPcAddress();
+                return address.empty() ? std::string{"Not set"} : address;
+            });
+        PersistLocal<std::string>(address, "pc_address", GetPcAddress, SetPcAddress, std::string{});
         t << std::move(address);
     }
 
