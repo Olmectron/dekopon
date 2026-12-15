@@ -1386,7 +1386,9 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
             const float lean = v.style == ShelfStyle::Coverflow ? 1.10f
                                : v.style == ShelfStyle::Shelf   ? 0.42f
                                                                 : 0.0f;
-            box.yaw = -d * lean;
+            // No further round than a game at the side is turned: the selected one can
+            // still be several places off while the shelf slides to it.
+            box.yaw = -std::clamp(d, -1.0f, 1.0f) * lean;
             const BoxPose forward = ForwardPose(v, box);
             if (g_shelf_reflections && v.zoom < 0.5f) {
                 DrawCase3D(c, font, item, forward, shade_to, false, floor);
