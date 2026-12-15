@@ -1071,6 +1071,8 @@ public:
                 !layout_picker_open && !remap_open && !preset_picker_open && !country_picker_open &&
                 !confirm && !PerGameOpen() && !info_sheet_open && !link_open) {
                 HandleTouch();
+            } else {
+                shelf_touch = false; // A finger that came down before a dialog opened.
             }
             if (exit_requested) {
                 Flush();
@@ -1517,6 +1519,30 @@ private:
         return HidNpadButton_B; // The details panel.
     }
 
+    // A finger on the shelf: where it came down and where it is (or was last).
+    bool shelf_touch = false;
+    int shelf_touch_x0 = 0, shelf_touch_y0 = 0, shelf_touch_x = 0, shelf_touch_y = 0;
+
+    // The finger has been lifted from the shelf.
+    void ShelfTouchUp() {
+        const int dx = shelf_touch_x - shelf_touch_x0, dy = shelf_touch_y - shelf_touch_y0;
+        if (std::abs(dx) < 24 && std::abs(dy) < 24) {
+            HandleShelfTouch(shelf_touch_x, shelf_touch_y); // A tap.
+            return;
+        }
+        // A slide from side to side turns the shelf after the finger: a game for each
+        // 110 pixels it went, and at least one.
+        const int count = static_cast<int>(filtered.size());
+        if (count == 0 || shelf_forward || (CaseZoom() && shelf_zoom > 0.03f) ||
+            std::abs(dx) <= std::abs(dy)) {
+            return;
+        }
+        const int n = -dx / 110;
+        ShelfStep(n != 0 ? n : (dx < 0 ? 1 : -1));
+        shelf_back = false;
+        UiSound::Play(UiSound::Kind::Move);
+    }
+
     void HandleShelfTouch(int tx, int ty) {
         const HomeLayout& l = home_layout;
         const auto within = [&](int cx, int cy, int radius) {
@@ -1604,8 +1630,11 @@ private:
         } else if (count > 0 && within(l.next_x, l.arrows_y, l.arrow_radius)) {
             ShelfStep(1);
             shelf_back = false;
+        } else if (count > 0 && ShelfCaseAt(tx, ty)) {
+            // A case was under the finger: done.
         } else if (count > 0 && ty >= l.shelf_y && ty < l.shelf_y + l.shelf_h) {
-            // The cover in the middle starts the game; either side slides the shelf.
+            // Beside the cases: the middle brings the selected game forward; either side
+            // slides the shelf.
             const int centre = g_screen_w / 2;
             const int half = l.shelf_h * 35 / 100;
             if (tx < centre - half) {
@@ -1618,6 +1647,30 @@ private:
                 BringForward(); // A second tap starts it.
             }
         }
+    }
+
+    // A tap on the shelf: the case drawn there, nearest first (the shelf hands back where it
+    // drew each). The selected one comes forward; another one is chosen. False when no case
+    // was there.
+    bool ShelfCaseAt(int tx, int ty) {
+        const auto& cases = home_layout.cases;
+        for (auto it = cases.rbegin(); it != cases.rend(); ++it) {
+            if (!it->rect.Contains(static_cast<float>(tx), static_cast<float>(ty))) {
+                continue;
+            }
+            const int steps = it->place - SelectedPlace();
+            if (steps == 0) {
+                BringForward(); // As A does.
+            } else {
+                Pressed(static_cast<int>(it->rect.x0), static_cast<int>(it->rect.y0),
+                        static_cast<int>(it->rect.x1), static_cast<int>(it->rect.y1));
+                ShelfStep(steps);
+                shelf_back = false;
+                UiSound::Play(UiSound::Kind::Move);
+            }
+            return true;
+        }
+        return false;
     }
 
     // The forward view is the case, in the zoom; otherwise it is the 3D banner.
@@ -4639,6 +4692,12 @@ private:
         HidTouchScreenState ts{};
         if (hidGetTouchScreenStates(&ts, 1) == 0 || ts.count == 0) {
             touch_was_down = false;
+            if (shelf_touch) {
+                shelf_touch = false;
+                if (ShelfMode()) {
+                    ShelfTouchUp();
+                }
+            }
             return;
         }
         // The panel is never rotated, so a contact has to be turned onto the canvas.
@@ -4662,15 +4721,26 @@ private:
         default:
             break;
         }
+        if (ShelfMode()) {
+            // The shelf acts when the finger is lifted (nx2-flow's way): a tap where it
+            // touched, or, if it slid from side to side, a turn of the shelf.
+            if (!touch_was_down) {
+                shelf_touch = true;
+                shelf_touch_x0 = tx;
+                shelf_touch_y0 = ty;
+            }
+            touch_was_down = true;
+            if (shelf_touch) {
+                shelf_touch_x = tx;
+                shelf_touch_y = ty;
+            }
+            return;
+        }
+        shelf_touch = false;
         if (touch_was_down) {
             return; // Act on the initial contact only.
         }
         touch_was_down = true;
-
-        if (ShelfMode()) {
-            HandleShelfTouch(tx, ty);
-            return;
-        }
         if (tx < kRailW) {
             if (const int hit = DrawerHitTest(ty, drawer_scroll); hit >= 0) {
                 ActivateDrawer(hit);
