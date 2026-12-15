@@ -899,6 +899,11 @@ void BuildGeneral(std::vector<SettingEntry>& out) {
     t << LocalBool("shelf_reflection",
                    {"Floor Reflections", "The games mirrored in the floor they stand on."},
                    IsShelfReflectionOn, SetShelfReflectionOn, true);
+    t << LocalBool("shelf_cover_backdrop",
+                   {"Cover Backdrop",
+                    "The selected game's cover, blurred and dimmed, behind the shelf instead "
+                    "of the plain wall."},
+                   IsShelfCoverBackdropOn, SetShelfCoverBackdropOn, false);
     t << LocalBool("shelf_floating",
                    {"Floating Animation", "The games that are not selected hover gently."},
                    IsShelfFloatingOn, SetShelfFloatingOn, true);

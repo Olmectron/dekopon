@@ -70,6 +70,7 @@ std::atomic<bool> s_shelf_arrows{true};
 std::atomic<bool> s_shelf_title{true};
 std::atomic<int> s_shelf_bar{0};
 std::atomic<bool> s_shelf_endless{true};
+std::atomic<bool> s_shelf_cover_backdrop{false};
 
 std::string CoversDir() {
     return GetPaths().user_dir + "/covers";
@@ -764,6 +765,14 @@ bool IsShelfEndlessOn() {
 
 void SetShelfEndlessOn(bool on) {
     s_shelf_endless.store(on);
+}
+
+bool IsShelfCoverBackdropOn() {
+    return s_shelf_cover_backdrop.load();
+}
+
+void SetShelfCoverBackdropOn(bool on) {
+    s_shelf_cover_backdrop.store(on);
 }
 
 int CoverGeneration() {

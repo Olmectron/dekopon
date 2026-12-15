@@ -89,6 +89,123 @@ inline void FillBackdrop(Canvas& c, int w, int h, int floor) {
     }
 }
 
+/// The shelf's backdrop made from a picture (the selected game's cover): blurred, and mostly
+/// the wall and floor of FillBackdrop, so the shelf in front of it still reads. `u0`..`u1` is
+/// the part of the picture to use across (the front of a full wrap). Made once per picture
+/// and copied a row at a time after that, as FillBackdrop is.
+inline void FillPictureBackdrop(Canvas& c, int w, int h, int floor, const Image& img, float u0,
+                                float u1) {
+    struct Cached {
+        const Image* img{};
+        int img_w = -1, img_h = -1, w = -1, h = -1, floor = -1;
+        u32 probe{}; // A few of the picture's pixels: another picture at the same address.
+        u32 colors[4]{};
+        std::vector<u32> px;
+    };
+    static Cached cache;
+    const u32 colors[4] = {kColShelfTop, kColShelfHorizon, kColFloorNear, kColFloorFar};
+    floor = std::clamp(floor, 0, h);
+    w = std::max(w, 1);
+    h = std::max(h, 1);
+    const std::size_t n = img.px.size();
+    const u32 probe = img.px[n / 3] ^ (img.px[n / 2] << 1) ^ (img.px[n * 2 / 3] << 2);
+    if (cache.img != &img || cache.img_w != img.w || cache.img_h != img.h || cache.w != w ||
+        cache.h != h || cache.floor != floor || cache.probe != probe ||
+        !std::equal(std::begin(colors), std::end(colors), std::begin(cache.colors))) {
+        cache.img = &img;
+        cache.img_w = img.w;
+        cache.img_h = img.h;
+        cache.w = w;
+        cache.h = h;
+        cache.floor = floor;
+        cache.probe = probe;
+        std::copy(std::begin(colors), std::end(colors), std::begin(cache.colors));
+        // The part of the picture that fills the screen, cut to the screen's shape.
+        float sx0 = u0 * img.w, sw = (u1 - u0) * img.w, sy0 = 0.0f, sh = static_cast<float>(img.h);
+        const float aspect = static_cast<float>(w) / h;
+        if (sw / sh > aspect) {
+            sx0 += (sw - sh * aspect) / 2;
+            sw = sh * aspect;
+        } else {
+            sy0 += (sh - sw / aspect) / 2;
+            sh = sw / aspect;
+        }
+        // Shrunk to a small grid (each cell the mean of a few samples), then drawn back up
+        // smoothly: a blur for next to nothing.
+        constexpr int GW = 48, GH = 27;
+        u32 grid[GH][GW][3];
+        for (int gy = 0; gy < GH; ++gy) {
+            for (int gx = 0; gx < GW; ++gx) {
+                u32 sum[3] = {0, 0, 0};
+                for (int k = 0; k < 16; ++k) {
+                    const float fx = sx0 + sw * (gx + (k % 4 + 0.5f) / 4) / GW;
+                    const float fy = sy0 + sh * (gy + (k / 4 + 0.5f) / 4) / GH;
+                    const int ix = std::clamp(static_cast<int>(fx), 0, img.w - 1);
+                    const int iy = std::clamp(static_cast<int>(fy), 0, img.h - 1);
+                    const u32 p = img.px[static_cast<std::size_t>(iy) * img.w + ix];
+                    sum[0] += p & 0xFF;
+                    sum[1] += (p >> 8) & 0xFF;
+                    sum[2] += (p >> 16) & 0xFF;
+                }
+                for (int ch = 0; ch < 3; ++ch) {
+                    grid[gy][gx][ch] = sum[ch] / 16;
+                }
+            }
+        }
+        // Across first, for each row of the grid; then down.
+        std::vector<u32> across(static_cast<std::size_t>(GH) * w * 3);
+        for (int gy = 0; gy < GH; ++gy) {
+            for (int x = 0; x < w; ++x) {
+                const float g = std::clamp((x + 0.5f) * GW / w - 0.5f, 0.0f, GW - 1.0f);
+                const int a = static_cast<int>(g), b = std::min(a + 1, GW - 1);
+                const u32 f = static_cast<u32>((g - a) * 256.0f);
+                for (int ch = 0; ch < 3; ++ch) {
+                    across[(static_cast<std::size_t>(gy) * w + x) * 3 + ch] =
+                        (grid[gy][a][ch] * (256 - f) + grid[gy][b][ch] * f) >> 8;
+                }
+            }
+        }
+        cache.px.resize(static_cast<std::size_t>(w) * h);
+        for (int y = 0; y < h; ++y) {
+            const float g = std::clamp((y + 0.5f) * GH / h - 0.5f, 0.0f, GH - 1.0f);
+            const int a = static_cast<int>(g), b = std::min(a + 1, GH - 1);
+            const u32 f = static_cast<u32>((g - a) * 256.0f);
+            // Mostly the wall or the floor, a little of the picture; less of it on the floor,
+            // where the reflections are.
+            u32 base;
+            u32 keep; // Of the picture, out of 256.
+            if (y < floor) {
+                base = MixColor(colors[0], colors[1], floor <= 1 ? 0.0f : y / float(floor - 1));
+                keep = g_theme_light ? 70 : 92;
+            } else {
+                const int fh = h - floor;
+                base = MixColor(colors[2], colors[3], fh <= 1 ? 0.0f : (y - floor) / float(fh - 1));
+                keep = g_theme_light ? 44 : 56;
+            }
+            const u32 br = base & 0xFF, bg = (base >> 8) & 0xFF, bb = (base >> 16) & 0xFF;
+            const u32* ra = &across[static_cast<std::size_t>(a) * w * 3];
+            const u32* rb = &across[static_cast<std::size_t>(b) * w * 3];
+            u32* out = &cache.px[static_cast<std::size_t>(y) * w];
+            for (int x = 0; x < w; ++x) {
+                const u32 pr = (ra[x * 3] * (256 - f) + rb[x * 3] * f) >> 8;
+                const u32 pg = (ra[x * 3 + 1] * (256 - f) + rb[x * 3 + 1] * f) >> 8;
+                const u32 pb = (ra[x * 3 + 2] * (256 - f) + rb[x * 3 + 2] * f) >> 8;
+                const u32 r = (pr * keep + br * (256 - keep)) >> 8;
+                const u32 gg = (pg * keep + bg * (256 - keep)) >> 8;
+                const u32 bl = (pb * keep + bb * (256 - keep)) >> 8;
+                out[x] = 0xFF000000u | (bl << 16) | (gg << 8) | r;
+            }
+        }
+    }
+    const int cw = std::min(w, c.Width());
+    const int ch = std::min(h, c.Height());
+    u32* const data = c.Data();
+    for (int row = 0; row < ch; ++row) {
+        const u32* src = &cache.px[static_cast<std::size_t>(row) * w];
+        std::copy(src, src + cw, data + static_cast<std::size_t>(row) * c.Width());
+    }
+}
+
 /// A disc with a soft edge. `r_inner` > 0 makes it a ring.
 inline void FillDisc(Canvas& c, float cx, float cy, float r, u32 color, float r_inner = 0.0f) {
     const int x0 = static_cast<int>(std::floor(cx - r - 1)), x1 = static_cast<int>(cx + r + 2);
@@ -1630,6 +1747,10 @@ struct HomeView {
     float look_x{}, look_y{};
     bool forward{};             // A case is forward: A starts it, B puts it back.
     int link_state{};           // Toronja Link: 0 off, 1 waiting, 2 connected, 3 failed.
+    /// Behind the shelf, dimmed: the selected game's cover (`backdrop_wrap`: a full wrap, of
+    /// which the front is used). Null: the plain wall and floor.
+    const Image* backdrop{};
+    bool backdrop_wrap{};
 };
 
 /// One pill of the bar, with where it ended up (for touch).
@@ -1744,7 +1865,12 @@ inline HomeLayout DrawHome(Canvas& c, Font& font, const HomeView& v,
     // Backdrop: a wall that brightens towards the horizon, then a floor that takes the
     // reflections and falls away into the bottom of the screen.
     const int floor = static_cast<int>(ShelfFloorY(shelf));
-    FillBackdrop(c, v.screen_w, v.screen_h, floor);
+    if (v.backdrop != nullptr && !v.backdrop->Empty()) {
+        FillPictureBackdrop(c, v.screen_w, v.screen_h, floor, *v.backdrop,
+                            v.backdrop_wrap ? 1.0f - kWrapFace : 0.0f, 1.0f);
+    } else {
+        FillBackdrop(c, v.screen_w, v.screen_h, floor);
+    }
 
     // Top line: the app on the left, where we are in the library on the right.
     const int name_w = font.Draw(c, 28, 40, v.app_name, 24, kColText);

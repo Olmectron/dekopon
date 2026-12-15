@@ -154,6 +154,7 @@ int main(int argc, char** argv) {
 
     Canvas c;
     float pv_zoom = 0.0f, pv_yaw = 0.0f, pv_pitch = 0.0f;
+    bool pv_backdrop = false; // The selected game's cover behind the shelf.
     const auto home = [&](const std::string& name, ShelfStyle style, float position, float flip,
                           int w, int h) {
         c.Resize(w, h);
@@ -178,6 +179,10 @@ int main(int argc, char** argv) {
             std::to_string(sel + 1) + " of " + std::to_string(games.size());
         v.counter = counter;
         v.compact = w < 1000;
+        if (pv_backdrop && !games[sel].cover.Empty()) {
+            v.backdrop = &games[sel].cover;
+            v.backdrop_wrap = games[sel].full_wrap;
+        }
         DrawHome(c, font, v, get);
         Save(c, out + "/" + name + ".ppm");
     };
@@ -312,6 +317,10 @@ int main(int argc, char** argv) {
         zoom(tag + "-24-zoom-back", ShelfStyle::Bookshelf, 2.0f, 1.0f, 1.0f, 1, 1280, 720);
         zoom(tag + "-25-zoom-long-title", ShelfStyle::Showroom, 6.0f, 1.0f, 0.0f, 0, 1280, 720);
         zoom(tag + "-26-zoom-upright", ShelfStyle::Coverflow, 3.0f, 1.0f, 0.0f, 1, 720, 1280);
+        pv_backdrop = true;
+        home(tag + "-27-cover-backdrop", ShelfStyle::Coverflow, 4.0f, 0.0f, 1280, 720);
+        home(tag + "-28-cover-backdrop-wrap", ShelfStyle::Shelf, 0.0f, 0.0f, 1280, 720);
+        pv_backdrop = false;
         options(tag + "-11");
     }
     return 0;

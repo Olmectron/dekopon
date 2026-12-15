@@ -2053,6 +2053,17 @@ private:
         view.show_arrows = IsShelfArrowsShown();
         view.show_title = IsShelfTitleShown();
         view.bar_style = zoomed ? 2 : GetShelfBarStyle(); // The zoom has a bar of its own.
+        if (count > 0 && IsShelfCoverBackdropOn()) {
+            // The selected game's cover behind the shelf (its icon when covers are off, or
+            // the case made for it until the cover is loaded). Kept alive by frame_covers.
+            const ShelfItem chosen = get(selected);
+            if (chosen.cover != nullptr && !chosen.cover->Empty()) {
+                view.backdrop = chosen.cover;
+                view.backdrop_wrap = chosen.full_wrap;
+            } else if (chosen.icon_image != nullptr && !chosen.icon_image->Empty()) {
+                view.backdrop = chosen.icon_image;
+            }
+        }
         home_layout = DrawHome(c, g_font, view, get);
         zoom_layout = {};
         if (zoomed) {
