@@ -25,7 +25,15 @@
 namespace SwitchFrontend {
 namespace {
 
-constexpr std::size_t MAX_CACHED = 28;
+// As many covers as the widest style shows at once: Bookshelf draws 53 spines. A smaller
+// cache dropped the covers at one end of the row to load those at the other, every frame.
+constexpr std::size_t MAX_CACHED = 64;
+// ...as long as they fit in this much memory: a large wrap is 4.4 MB once decoded.
+#if defined(__SWITCH2__)
+constexpr std::size_t MAX_CACHED_BYTES = 320u << 20;
+#else
+constexpr std::size_t MAX_CACHED_BYTES = 112u << 20;
+#endif
 
 struct CacheEntry {
     std::shared_ptr<const CoverArt> art; // Null: looked, found nothing.
@@ -61,6 +69,8 @@ std::string s_status_detail;
 std::atomic<bool> s_shelf_arrows{true};
 std::atomic<bool> s_shelf_title{true};
 std::atomic<int> s_shelf_bar{0};
+std::atomic<bool> s_shelf_endless{true};
+std::atomic<bool> s_shelf_cover_backdrop{false};
 
 std::string CoversDir() {
     return GetPaths().user_dir + "/covers";
@@ -119,8 +129,17 @@ std::shared_ptr<const CoverArt> LoadCoverFile(const std::string& path, bool full
     return art;
 }
 
+std::size_t CachedBytes() {
+    std::size_t bytes = 0;
+    for (const auto& [key, entry] : s_cache) {
+        bytes += entry.art ? entry.art->image.px.size() * sizeof(std::uint32_t) : 0;
+    }
+    return bytes;
+}
+
 void EvictIfNeeded() {
-    while (s_cache.size() > MAX_CACHED) {
+    while (s_cache.size() > MAX_CACHED ||
+           (s_cache.size() > 1 && CachedBytes() > MAX_CACHED_BYTES)) {
         auto oldest = s_cache.begin();
         for (auto it = s_cache.begin(); it != s_cache.end(); ++it) {
             if (it->second.last_used < oldest->second.last_used) {
@@ -738,6 +757,22 @@ int GetShelfBarStyle() {
 
 void SetShelfBarStyle(int style) {
     s_shelf_bar.store(std::clamp(style, 0, 2));
+}
+
+bool IsShelfEndlessOn() {
+    return s_shelf_endless.load();
+}
+
+void SetShelfEndlessOn(bool on) {
+    s_shelf_endless.store(on);
+}
+
+bool IsShelfCoverBackdropOn() {
+    return s_shelf_cover_backdrop.load();
+}
+
+void SetShelfCoverBackdropOn(bool on) {
+    s_shelf_cover_backdrop.store(on);
 }
 
 int CoverGeneration() {

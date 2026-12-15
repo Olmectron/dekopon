@@ -87,27 +87,42 @@ void ShutdownMenuFont() {
 }
 
 
-struct Repeater {
-    int held_frames[4]{};
+enum { DirUp = 1, DirDown = 2, DirLeft = 4, DirRight = 8 };
 
-    // Returns a bitmask of directions that should act this frame.
-    u32 Step(bool up, bool down, bool left, bool right) {
-        const bool active[4] = {up, down, left, right};
+// A direction held repeats (nx2-flow's Repeat): at once, again after 0.38 s, then every
+// 0.09 s. By the clock, not by frames, so a slow frame doesn't slow the cursor down.
+struct Repeater {
+    u64 next[4]{}; // Tick at which a held direction acts again; 0 while it is not held.
+
+    // `pressed`: the directions newly pressed this frame, `held`: those held now (DirUp...).
+    // Returns the directions that act this frame.
+    u32 Step(u32 pressed, u32 held) {
+        const u64 now = armGetSystemTick();
+        const u64 first = armNsToTicks(380'000'000ULL), then = armNsToTicks(90'000'000ULL);
         u32 fired = 0;
         for (int d = 0; d < 4; ++d) {
-            if (!active[d]) {
-                held_frames[d] = 0;
-                continue;
-            }
-            const int f = held_frames[d]++;
-            if (f == 0 || (f >= 24 && (f - 24) % 5 == 0)) {
-                fired |= 1u << d;
+            const u32 bit = 1u << d;
+            if ((pressed & bit) || ((held & bit) && next[d] == 0)) {
+                // Pressed, or held without a press being seen (a stick pushed over).
+                next[d] = now + first;
+                fired |= bit;
+            } else if (!(held & bit)) {
+                next[d] = 0;
+            } else if (now >= next[d]) {
+                // After a long frame the next one comes a step from now, not in a burst.
+                next[d] = std::max(next[d] + then, now + then / 2);
+                fired |= bit;
             }
         }
         return fired;
     }
+
+    // A stick (or anything held without press events): its directions as held.
+    u32 Step(bool up, bool down, bool left, bool right) {
+        return Step(0, (up ? DirUp : 0) | (down ? DirDown : 0) | (left ? DirLeft : 0) |
+                           (right ? DirRight : 0));
+    }
 };
-enum { DirUp = 1, DirDown = 2, DirLeft = 4, DirRight = 8 };
 
 u32 NavMask(const MenuDirections& d) {
     return (d.up ? DirUp : 0) | (d.down ? DirDown : 0) | (d.left ? DirLeft : 0) |
@@ -573,6 +588,46 @@ int InstallRows() {
     return std::max(1, (ContentBottom() - kInstallTop) / kInstallRowH);
 }
 
+// What is known about one library entry, a row each: the details panel lists them all, and
+// the zoom beside the case (`brief`) leaves out the kind of title and a version nobody knows.
+std::vector<FactRow> TitleFacts(const GameEntry& game, const TitleDetails& details, bool brief) {
+    std::vector<FactRow> rows;
+    const auto lit = [](bool on) { return on ? 1 : 2; };
+    rows.push_back({"Title ID",
+                    details.program_id == 0 ? std::string{"Unknown"}
+                                            : FormatTitleId(details.program_id),
+                    0});
+    if (!brief) {
+        rows.push_back({"Type", TitleKindName(details.kind), 0});
+    }
+    rows.push_back({brief ? "Format" : "Source",
+                    game.installed ? "Installed on SD (" + game.file_type + ")"
+                                   : "ROM file (" + game.file_type + ")",
+                    0});
+    if (!brief || details.has_base_version) {
+        rows.push_back({"Version",
+                        details.has_base_version ? FormatTitleVersion(details.base_version)
+                                                 : std::string{"Unknown (no TMD)"},
+                        lit(details.has_base_version)});
+    }
+    rows.push_back({"Update",
+                    details.has_update ? FormatTitleVersion(details.update_version)
+                                       : std::string{"Not installed"},
+                    lit(details.has_update)});
+    rows.push_back({"DLC",
+                    details.has_dlc ? std::to_string(details.dlc_contents) +
+                                          (details.dlc_contents == 1 ? " content" : " contents")
+                                    : std::string{"Not installed"},
+                    lit(details.has_dlc)});
+    const bool customised = HasPerGameConfig(game.program_id);
+    rows.push_back({"Settings", customised ? "Customised for this game" : "Global", lit(customised)});
+    if (game.insertable) {
+        const bool inserted = GetInsertedCartridge() == game.path;
+        rows.push_back({"Cartridge", inserted ? "Inserted" : "Not inserted", lit(inserted)});
+    }
+    return rows;
+}
+
 // Modal panel listing what is installed alongside one library entry.
 void DrawTitleDetails(Canvas& c, const GameEntry& game, const TitleDetails& details) {
     const int w = std::min(660, ContentW() - 48);
@@ -593,41 +648,13 @@ void DrawTitleDetails(Canvas& c, const GameEntry& game, const TitleDetails& deta
     c.FillRect(x + 24, ty, w - 48, 1, kColRail);
     ty += 12;
 
-    const auto row = [&](const char* label, const std::string& value, u32 color) {
-        g_font.Draw(c, x + 24, ty + 18, label, 18, kColTextDim);
-        g_font.Draw(c, x + 190, ty + 18, g_font.Truncate(value, 18, w - 214), 18, color);
+    for (const FactRow& fact : TitleFacts(game, details, false)) {
+        g_font.Draw(c, x + 24, ty + 18, fact.label, 18, kColTextDim);
+        g_font.Draw(c, x + 190, ty + 18, g_font.Truncate(fact.value, 18, w - 214), 18,
+                    fact.tone == 1 ? kColAccent : fact.tone == 2 ? kColTextDim : kColText);
         ty += 30;
-    };
-
-    row("Title ID",
-        details.program_id == 0 ? std::string{"Unknown"} : FormatTitleId(details.program_id),
-        kColText);
-    row("Type", TitleKindName(details.kind), kColText);
-    row("Source",
-        game.installed ? "Installed on SD (" + game.file_type + ")"
-                       : "ROM file (" + game.file_type + ")",
-        kColText);
-    row("Version",
-        details.has_base_version ? FormatTitleVersion(details.base_version)
-                                 : std::string{"Unknown (no TMD)"},
-        details.has_base_version ? kColAccent : kColTextDim);
-    row("Update",
-        details.has_update ? FormatTitleVersion(details.update_version)
-                           : std::string{"Not installed"},
-        details.has_update ? kColAccent : kColTextDim);
-    row("DLC",
-        details.has_dlc ? std::to_string(details.dlc_contents) +
-                              (details.dlc_contents == 1 ? " content" : " contents")
-                        : std::string{"Not installed"},
-        details.has_dlc ? kColAccent : kColTextDim);
-    const bool customised = HasPerGameConfig(game.program_id);
-    row("Settings", customised ? "Customised for this game" : "Global",
-        customised ? kColAccent : kColTextDim);
-    const bool inserted = game.insertable && GetInsertedCartridge() == game.path;
-    if (game.insertable) {
-        row("Cartridge", inserted ? "Inserted" : "Not inserted",
-            inserted ? kColAccent : kColTextDim);
     }
+    const bool inserted = game.insertable && GetInsertedCartridge() == game.path;
 
     ty += 4;
     g_font.Draw(c, x + 24, ty + 16, g_font.TruncateFront(game.path, 16, w - 48), 16, kColTextDim);
@@ -940,6 +967,12 @@ public:
                 .left = (down & HidNpadButton_Left) != 0,
                 .right = (down & HidNpadButton_Right) != 0,
             });
+            const MenuDirections dpad_held = RotateMenuDirections({
+                .up = (held & HidNpadButton_Up) != 0,
+                .down = (held & HidNpadButton_Down) != 0,
+                .left = (held & HidNpadButton_Left) != 0,
+                .right = (held & HidNpadButton_Right) != 0,
+            });
             const MenuDirections stick = RotateMenuDirections({
                 .up = ls.y > dz,
                 .down = ls.y < -dz,
@@ -947,8 +980,8 @@ public:
                 .right = ls.x > dz,
             });
             // Rows that cycle a value take `dpad_nav`, so a stray nudge while scrolling with the
-            // stick cannot change a setting.
-            const u32 dpad_nav = NavMask(dpad);
+            // stick cannot change a setting. A d-pad button held repeats, as the stick does.
+            const u32 dpad_nav = dpad_repeater.Step(NavMask(dpad), NavMask(dpad_held));
             const u32 nav =
                 dpad_nav | repeater.Step(stick.up, stick.down, stick.left, stick.right);
 
@@ -1009,6 +1042,7 @@ public:
                     OpenPerGameSettings();
                 } else if (down & (HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus)) {
                     details_open = false;
+                    zoom_facts_stale = true; // A cartridge may have gone in or out.
                 }
             } else if (PerGameOpen()) {
                 HandleSettings(down, nav, dpad_nav);
@@ -1037,6 +1071,8 @@ public:
                 !layout_picker_open && !remap_open && !preset_picker_open && !country_picker_open &&
                 !confirm && !PerGameOpen() && !info_sheet_open && !link_open) {
                 HandleTouch();
+            } else {
+                shelf_touch = false; // A finger that came down before a dialog opened.
             }
             if (exit_requested) {
                 Flush();
@@ -1113,6 +1149,13 @@ private:
     float shelf_look_scale = 1.0f, shelf_look_x = 0.0f, shelf_look_y = 0.0f;
     bool shelf_back = false;
     HomeLayout home_layout{};
+    // The zoom (Ui::DrawZoom): what A brings up when the forward view is the case.
+    ScreenRect zoom_from{};        // Where the case stood on the shelf when it was chosen.
+    int zoom_focus = 0;            // 0 Start, 1 Game Settings.
+    TitleDetails zoom_details{};   // Read once, when it is chosen (a few TMD reads).
+    std::vector<FactRow> zoom_facts;
+    bool zoom_facts_stale = true;  // Its settings or cartridge may have changed: list again.
+    ZoomLayout zoom_layout{};
     std::vector<std::shared_ptr<const CoverArt>> frame_covers; // Keeps this frame's art alive.
 
     // Seconds, wrapped so a float keeps its precision however long the console is on.
@@ -1296,7 +1339,24 @@ private:
         }
         if (shelf_forward) {
             // A case is forward: it can be turned over and turned by hand; A starts the
-            // game, B puts the case back.
+            // game, B puts the case back. In the zoom, left and right choose between its
+            // two buttons, Start and Game Settings, and A presses the one chosen.
+            if (CaseZoom()) {
+                if (nav & (DirLeft | DirUp)) {
+                    zoom_focus = 0;
+                }
+                if (nav & (DirRight | DirDown)) {
+                    zoom_focus = 1;
+                }
+                if ((down & HidNpadButton_Y) || ((down & HidNpadButton_A) && zoom_focus == 1)) {
+                    OpenZoomSettings();
+                    return false;
+                }
+                if ((down & HidNpadButton_Plus) && !(held & HidNpadButton_Minus)) {
+                    details = zoom_details;
+                    details_open = true;
+                }
+            }
             if (down & HidNpadButton_A) {
                 shelf_forward = false;
                 result = {MenuAction::Launch, games[filtered[selected]].path};
@@ -1310,6 +1370,9 @@ private:
                 shelf_back = false;
             }
             return false;
+        }
+        if (CaseZoom() && shelf_zoom > 0.03f) {
+            return false; // The case is on its way back to the shelf.
         }
         if (count > 0) {
             const int before = selected;
@@ -1329,8 +1392,7 @@ private:
                 shelf_back = false;
             }
             if (down & HidNpadButton_A) {
-                shelf_forward = true; // Brought forward first; A again starts it.
-                PressedCase();
+                BringForward(); // Brought forward first; A again starts it.
             }
             if (down & HidNpadButton_X) {
                 shelf_back = !shelf_back;
@@ -1422,13 +1484,19 @@ private:
             for (int i = 0; i < 2; ++i) {
                 if (link_option_rect[i].Contains(tx, ty)) {
                     link_sel = i;
+                    PressedRect(link_option_rect[i]);
                     return HidNpadButton_A;
                 }
             }
             if (link_accept_rect.Contains(tx, ty)) {
+                PressedRect(link_accept_rect);
                 return HidNpadButton_A;
             }
-            return link_cancel_rect.Contains(tx, ty) ? HidNpadButton_B : 0;
+            if (link_cancel_rect.Contains(tx, ty)) {
+                PressedRect(link_cancel_rect);
+                return HidNpadButton_B;
+            }
+            return 0;
         }
         if (info_card) {
             const int last = static_cast<int>(info_card->pages.size()) - 1;
@@ -1439,14 +1507,40 @@ private:
         }
         if (confirm) {
             if (confirm_accept_rect.Contains(tx, ty)) {
+                PressedRect(confirm_accept_rect);
                 return HidNpadButton_A;
             }
             if (confirm_cancel_rect.Contains(tx, ty)) {
+                PressedRect(confirm_cancel_rect);
                 return HidNpadButton_B;
             }
             return 0;
         }
         return HidNpadButton_B; // The details panel.
+    }
+
+    // A finger on the shelf: where it came down and where it is (or was last).
+    bool shelf_touch = false;
+    int shelf_touch_x0 = 0, shelf_touch_y0 = 0, shelf_touch_x = 0, shelf_touch_y = 0;
+
+    // The finger has been lifted from the shelf.
+    void ShelfTouchUp() {
+        const int dx = shelf_touch_x - shelf_touch_x0, dy = shelf_touch_y - shelf_touch_y0;
+        if (std::abs(dx) < 24 && std::abs(dy) < 24) {
+            HandleShelfTouch(shelf_touch_x, shelf_touch_y); // A tap.
+            return;
+        }
+        // A slide from side to side turns the shelf after the finger: a game for each
+        // 110 pixels it went, and at least one.
+        const int count = static_cast<int>(filtered.size());
+        if (count == 0 || shelf_forward || (CaseZoom() && shelf_zoom > 0.03f) ||
+            std::abs(dx) <= std::abs(dy)) {
+            return;
+        }
+        const int n = -dx / 110;
+        ShelfStep(n != 0 ? n : (dx < 0 ? 1 : -1));
+        shelf_back = false;
+        UiSound::Play(UiSound::Kind::Move);
     }
 
     void HandleShelfTouch(int tx, int ty) {
@@ -1461,13 +1555,14 @@ private:
                 ty >= pill.y + pill.h + 6 || count == 0) {
                 continue;
             }
+            Pressed(pill.x, pill.y, pill.x + pill.w, pill.y + pill.h);
             switch (pill.action) {
             case 'A':
                 if (shelf_forward) {
                     shelf_forward = false;
                     pending_launch = games[filtered[selected]].path;
                 } else {
-                    shelf_forward = true;
+                    BringForward();
                 }
                 break;
             case 'B':
@@ -1493,6 +1588,13 @@ private:
                 break;
             }
             return;
+        }
+        if (shelf_forward && CaseZoom()) {
+            ZoomAt(tx, ty);
+            return;
+        }
+        if (CaseZoom() && shelf_zoom > 0.03f) {
+            return; // On its way back to the shelf.
         }
         if (shelf_forward) {
             // The case itself starts the game; anywhere else puts it back.
@@ -1528,8 +1630,11 @@ private:
         } else if (count > 0 && within(l.next_x, l.arrows_y, l.arrow_radius)) {
             ShelfStep(1);
             shelf_back = false;
+        } else if (count > 0 && ShelfCaseAt(tx, ty)) {
+            // A case was under the finger: done.
         } else if (count > 0 && ty >= l.shelf_y && ty < l.shelf_y + l.shelf_h) {
-            // The cover in the middle starts the game; either side slides the shelf.
+            // Beside the cases: the middle brings the selected game forward; either side
+            // slides the shelf.
             const int centre = g_screen_w / 2;
             const int half = l.shelf_h * 35 / 100;
             if (tx < centre - half) {
@@ -1539,10 +1644,125 @@ private:
                 ShelfStep(1);
                 shelf_back = false;
             } else {
-                shelf_forward = true; // A second tap starts it.
-                PressedCase();
+                BringForward(); // A second tap starts it.
             }
         }
+    }
+
+    // A tap on the shelf: the case drawn there, nearest first (the shelf hands back where it
+    // drew each). The selected one comes forward; another one is chosen. False when no case
+    // was there.
+    bool ShelfCaseAt(int tx, int ty) {
+        const auto& cases = home_layout.cases;
+        for (auto it = cases.rbegin(); it != cases.rend(); ++it) {
+            if (!it->rect.Contains(static_cast<float>(tx), static_cast<float>(ty))) {
+                continue;
+            }
+            const int steps = it->place - SelectedPlace();
+            if (steps == 0) {
+                BringForward(); // As A does.
+            } else {
+                Pressed(static_cast<int>(it->rect.x0), static_cast<int>(it->rect.y0),
+                        static_cast<int>(it->rect.x1), static_cast<int>(it->rect.y1));
+                ShelfStep(steps);
+                shelf_back = false;
+                UiSound::Play(UiSound::Kind::Move);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    // The forward view is the case, in the zoom; otherwise it is the 3D banner.
+    static bool CaseZoom() {
+        return GetForwardView() == 0;
+    }
+
+    // A, or a tap on it: the selected game comes forward. In the zoom its case flies from
+    // where the shelf drew it on the last frame.
+    void BringForward() {
+        if (filtered.empty()) {
+            return;
+        }
+        PressedCase();
+        shelf_forward = true;
+        if (!CaseZoom()) {
+            return;
+        }
+        shelf_back = false;
+        zoom_focus = 0;
+        zoom_from = {};
+        const int place = SelectedPlace();
+        for (auto it = home_layout.cases.rbegin(); it != home_layout.cases.rend(); ++it) {
+            if (it->place == place) {
+                zoom_from = it->rect;
+                break;
+            }
+        }
+        zoom_details = GetTitleDetails(games[filtered[selected]]);
+        zoom_facts_stale = true;
+    }
+
+    // The zoom's Game Settings: the per-game options; leaving them comes back to the zoom.
+    void OpenZoomSettings() {
+        OpenPerGameSettings();
+    }
+
+    // A tap in the zoom: on its buttons, they act; on the case, it turns over; anywhere
+    // else (beside them), the case goes back to the shelf.
+    void ZoomAt(int tx, int ty) {
+        const ZoomLayout& z = zoom_layout;
+        const float x = static_cast<float>(tx), y = static_cast<float>(ty);
+        for (int i = 0; i < z.pill_count; ++i) {
+            const HomePill& pill = z.pills[i];
+            if (tx < pill.x || tx >= pill.x + pill.w || ty < pill.y - 6 ||
+                ty >= pill.y + pill.h + 6) {
+                continue;
+            }
+            if (pill.action == 0) {
+                return; // Only said: < > choose.
+            }
+            Pressed(pill.x, pill.y, pill.x + pill.w, pill.y + pill.h);
+            if (pill.action == 'X') {
+                shelf_back = !shelf_back;
+            } else if (pill.action == 'B') {
+                shelf_forward = false;
+                shelf_back = false;
+            } else {
+                PressZoomButton(zoom_focus);
+            }
+            return;
+        }
+        for (int k = 0; k < 2; ++k) {
+            const ScreenRect& b = z.buttons[k];
+            if (b.Contains(x, y)) {
+                Pressed(static_cast<int>(b.x0), static_cast<int>(b.y0), static_cast<int>(b.x1),
+                        static_cast<int>(b.y1));
+                zoom_focus = k;
+                PressZoomButton(k);
+                return;
+            }
+        }
+        if (z.case_rect.Contains(x, y)) {
+            Pressed(static_cast<int>(z.case_rect.x0), static_cast<int>(z.case_rect.y0),
+                    static_cast<int>(z.case_rect.x1), static_cast<int>(z.case_rect.y1));
+            shelf_back = !shelf_back;
+            return;
+        }
+        shelf_forward = false;
+        shelf_back = false;
+    }
+
+    void PressZoomButton(int button) {
+        if (filtered.empty()) {
+            return;
+        }
+        if (button == 1) {
+            OpenZoomSettings();
+            return;
+        }
+        shelf_forward = false;
+        pending_launch = games[filtered[selected]].path;
     }
 
     // nx2-flow's "pressed" ring: what was pressed gets an accent outline that widens and
@@ -1558,12 +1778,30 @@ private:
         press_y1 = y1;
     }
 
-    // The selected case, roughly where the shelf draws it.
+    // The place on the shelf of the selected game (Ui::ShelfView::selected).
+    int SelectedPlace() const {
+        return selected + shelf_lap * std::max(static_cast<int>(filtered.size()), 1);
+    }
+
+    // The selected case, where the shelf drew it on the last frame; roughly there when it
+    // was not drawn.
     void PressedCase() {
         const HomeLayout& l = home_layout;
+        const int place = SelectedPlace();
+        for (auto it = l.cases.rbegin(); it != l.cases.rend(); ++it) {
+            if (it->place == place) {
+                Pressed(static_cast<int>(it->rect.x0), static_cast<int>(it->rect.y0),
+                        static_cast<int>(it->rect.x1), static_cast<int>(it->rect.y1));
+                return;
+            }
+        }
         const int half_w = l.shelf_h * 35 / 100;
         const int cx = l.shelf_x + l.shelf_w / 2;
         Pressed(cx - half_w, l.shelf_y + l.shelf_h / 10, cx + half_w, l.shelf_y + l.shelf_h * 8 / 10);
+    }
+
+    void PressedRect(const TapRect& r) {
+        Pressed(r.x, r.y, r.x + r.w, r.y + r.h);
     }
 
     void DrawPressed(Canvas& c) {
@@ -1587,9 +1825,10 @@ private:
     }
 
     // The shelf goes round without end (nx2-flow's endless shelf): past the last game the
-    // first comes again, either way. Not in a pile, whose games go under the floor.
+    // first comes again, either way. Not in a pile, whose games go under the floor, nor
+    // when the Endless Shelf setting is off.
     bool ShelfLoops() const {
-        return filtered.size() > 1 && LibraryStyle() != ShelfStyle::Pile;
+        return filtered.size() > 1 && LibraryStyle() != ShelfStyle::Pile && IsShelfEndlessOn();
     }
 
     // Moves the selection by `n` games; on an endless shelf it goes round, and `shelf_lap`
@@ -1726,7 +1965,7 @@ private:
             const float f = static_cast<float>(value) / 32767.0f;
             return std::abs(f) < 0.14f ? 0.0f : std::clamp(f, -1.0f, 1.0f);
         };
-        if (shelf_forward && count > 0) {
+        if (shelf_forward && count > 0 && !CaseZoom()) {
             // Held, not tapped: the view glides.
             if (held & HidNpadButton_ZR) {
                 shelf_look_scale = std::min(2.6f, shelf_look_scale * std::pow(1.022f, dt * 60.0f));
@@ -1812,6 +2051,9 @@ private:
         view.screen_h = g_screen_h;
         view.style = LibraryStyle();
         view.position = shelf_pos;
+        // The selected game turns over and comes forward, not whichever the sliding shelf
+        // has nearest the middle.
+        view.selected = SelectedPlace();
         view.count = count;
         view.loop = ShelfLoops();
         view.flip = shelf_flip;
@@ -1820,7 +2062,10 @@ private:
                 ? BannerFor(games[filtered[selected]])
                 : nullptr;
         UpdateJingle(count > 0 && shelf_forward ? &games[filtered[selected]] : nullptr);
-        view.zoom = banner != nullptr ? 0.0f : shelf_zoom;
+        // The zoom draws the case itself, over the shelf: the shelf leaves it out meanwhile.
+        const bool zoomed = CaseZoom() && count > 0 && shelf_zoom > 0.001f;
+        view.zoom = banner != nullptr || CaseZoom() ? 0.0f : shelf_zoom;
+        view.hide_selected = zoomed;
         view.spin_yaw = shelf_spin_yaw;
         view.spin_pitch = shelf_spin_pitch;
         view.forward = shelf_forward;
@@ -1859,9 +2104,43 @@ private:
         view.compact = g_screen_w < 1000;
         view.show_arrows = IsShelfArrowsShown();
         view.show_title = IsShelfTitleShown();
-        view.bar_style = GetShelfBarStyle();
+        view.bar_style = zoomed ? 2 : GetShelfBarStyle(); // The zoom has a bar of its own.
+        if (count > 0 && IsShelfCoverBackdropOn()) {
+            // The selected game's cover behind the shelf (its icon when covers are off, or
+            // the case made for it until the cover is loaded). Kept alive by frame_covers.
+            const ShelfItem chosen = get(selected);
+            if (chosen.cover != nullptr && !chosen.cover->Empty()) {
+                view.backdrop = chosen.cover;
+                view.backdrop_wrap = chosen.full_wrap;
+            } else if (chosen.icon_image != nullptr && !chosen.icon_image->Empty()) {
+                view.backdrop = chosen.icon_image;
+            }
+        }
         home_layout = DrawHome(c, g_font, view, get);
-        DrawPressed(c);
+        zoom_layout = {};
+        if (zoomed) {
+            const GameEntry& game = games[filtered[selected]];
+            if (zoom_facts_stale) {
+                zoom_facts = TitleFacts(game, zoom_details, true);
+                zoom_facts_stale = false;
+            }
+            ZoomView zoom;
+            zoom.screen_w = g_screen_w;
+            zoom.screen_h = g_screen_h;
+            zoom.zoom = shelf_zoom;
+            zoom.flip = shelf_flip;
+            zoom.time = view.time;
+            zoom.spin_yaw = shelf_spin_yaw;
+            zoom.spin_pitch = shelf_spin_pitch;
+            zoom.from = zoom_from;
+            zoom.title = game.title;
+            zoom.publisher = game.publisher;
+            zoom.facts = zoom_facts;
+            zoom.focus = zoom_focus;
+            zoom.active = shelf_forward;
+            zoom.bar_style = GetShelfBarStyle();
+            zoom_layout = DrawZoom(c, g_font, zoom, get(selected));
+        }
         if (banner != nullptr && shelf_zoom > 0.02f) {
             DrawBannerPanel(c, *banner, shelf_zoom);
         }
@@ -1952,7 +2231,8 @@ private:
     std::array<int, NumCategories> per_game_sel{};
     std::array<int, NumCategories> per_game_scroll{};
 
-    Repeater repeater;
+    Repeater repeater;      // The left stick.
+    Repeater dpad_repeater; // The d-pad.
     Framebuffer fb{};
     PadState* pad_state = nullptr;
     u64 held = 0; // This frame's held buttons.
@@ -3053,7 +3333,7 @@ private:
             if (ShelfMode() && !DialogOpen() && hit.value >= 0 && hit.value < count) {
                 selected = hit.value;
                 shelf_back = false;
-                shelf_forward = true; // Brought forward here; Play starts it.
+                BringForward(); // Brought forward here; Play starts it.
                 UiSound::Play(UiSound::Kind::Select);
             }
             break;
@@ -4139,6 +4419,7 @@ private:
         if (filtered.empty()) {
             return;
         }
+        zoom_facts_stale = true; // The zoom's Settings line may say something else after.
         const GameEntry& game = games[filtered[selected]];
         if (game.program_id == 0) {
             ShowNotice("This title has no title ID to attach settings to", true);
@@ -4411,6 +4692,12 @@ private:
         HidTouchScreenState ts{};
         if (hidGetTouchScreenStates(&ts, 1) == 0 || ts.count == 0) {
             touch_was_down = false;
+            if (shelf_touch) {
+                shelf_touch = false;
+                if (ShelfMode()) {
+                    ShelfTouchUp();
+                }
+            }
             return;
         }
         // The panel is never rotated, so a contact has to be turned onto the canvas.
@@ -4434,15 +4721,26 @@ private:
         default:
             break;
         }
+        if (ShelfMode()) {
+            // The shelf acts when the finger is lifted (nx2-flow's way): a tap where it
+            // touched, or, if it slid from side to side, a turn of the shelf.
+            if (!touch_was_down) {
+                shelf_touch = true;
+                shelf_touch_x0 = tx;
+                shelf_touch_y0 = ty;
+            }
+            touch_was_down = true;
+            if (shelf_touch) {
+                shelf_touch_x = tx;
+                shelf_touch_y = ty;
+            }
+            return;
+        }
+        shelf_touch = false;
         if (touch_was_down) {
             return; // Act on the initial contact only.
         }
         touch_was_down = true;
-
-        if (ShelfMode()) {
-            HandleShelfTouch(tx, ty);
-            return;
-        }
         if (tx < kRailW) {
             if (const int hit = DrawerHitTest(ty, drawer_scroll); hit >= 0) {
                 ActivateDrawer(hit);
@@ -4575,8 +4873,11 @@ private:
             const u64 down = padGetButtonsDown(pad_state);
             const HidAnalogStickState ls = padGetStickPos(pad_state, 0);
             constexpr int dz = 12000;
-            const u32 nav = rep.Step((down & HidNpadButton_Up) || ls.y > dz,
-                                     (down & HidNpadButton_Down) || ls.y < -dz, false, false);
+            const u64 held_now = padGetButtons(pad_state);
+            const u32 nav = rep.Step(((down & HidNpadButton_Up) ? DirUp : 0) |
+                                         ((down & HidNpadButton_Down) ? DirDown : 0),
+                                     ((held_now & HidNpadButton_Up) || ls.y > dz ? DirUp : 0) |
+                                         ((held_now & HidNpadButton_Down) || ls.y < -dz ? DirDown : 0));
 
             const std::string parent = dir.empty() ? "" : ParentDirectory(dir);
             // Row 0 is ".." everywhere but the device list, which a device root steps up into.
@@ -4920,8 +5221,10 @@ private:
 
     void Draw() {
         Canvas& c = canvas;
-        c.Clear(kColBg);
         if (!ShelfMode()) {
+            // The shelf's backdrop covers the whole screen itself: clearing it first only
+            // cost a full-screen fill a frame.
+            c.Clear(kColBg);
             DrawHintBar(c);
         }
         if (PerGameOpen()) {
@@ -4987,6 +5290,8 @@ private:
         if (info_sheet_open) {
             DrawSettingInfo(c);
         }
+        // Over whatever was pressed, dialogs included.
+        DrawPressed(c);
     }
 
     void DrawInstallPage(Canvas& c) {

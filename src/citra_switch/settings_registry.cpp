@@ -878,6 +878,11 @@ void BuildGeneral(std::vector<SettingEntry>& out) {
                     "Covers stand as game cases with a side and a spine, rather than as "
                     "flat pictures."},
                    IsShelfCasesOn, SetShelfCasesOn, true);
+    t << LocalBool("shelf_endless",
+                   {"Endless Shelf",
+                    "Past the last game the first comes again, either way, so the shelf "
+                    "goes round. Off, it stops at both ends. A Pile always stops."},
+                   IsShelfEndlessOn, SetShelfEndlessOn, true);
     t << LocalBool("shelf_arrows",
                    {"Show Arrows", "The two round arrows either side of the game's name."},
                    IsShelfArrowsShown, SetShelfArrowsShown, true);
@@ -894,6 +899,11 @@ void BuildGeneral(std::vector<SettingEntry>& out) {
     t << LocalBool("shelf_reflection",
                    {"Floor Reflections", "The games mirrored in the floor they stand on."},
                    IsShelfReflectionOn, SetShelfReflectionOn, true);
+    t << LocalBool("shelf_cover_backdrop",
+                   {"Cover Backdrop",
+                    "The selected game's cover, blurred and dimmed, behind the shelf instead "
+                    "of the plain wall."},
+                   IsShelfCoverBackdropOn, SetShelfCoverBackdropOn, false);
     t << LocalBool("shelf_floating",
                    {"Floating Animation", "The games that are not selected hover gently."},
                    IsShelfFloatingOn, SetShelfFloatingOn, true);

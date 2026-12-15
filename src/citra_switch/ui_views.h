@@ -89,6 +89,123 @@ inline void FillBackdrop(Canvas& c, int w, int h, int floor) {
     }
 }
 
+/// The shelf's backdrop made from a picture (the selected game's cover): blurred, and mostly
+/// the wall and floor of FillBackdrop, so the shelf in front of it still reads. `u0`..`u1` is
+/// the part of the picture to use across (the front of a full wrap). Made once per picture
+/// and copied a row at a time after that, as FillBackdrop is.
+inline void FillPictureBackdrop(Canvas& c, int w, int h, int floor, const Image& img, float u0,
+                                float u1) {
+    struct Cached {
+        const Image* img{};
+        int img_w = -1, img_h = -1, w = -1, h = -1, floor = -1;
+        u32 probe{}; // A few of the picture's pixels: another picture at the same address.
+        u32 colors[4]{};
+        std::vector<u32> px;
+    };
+    static Cached cache;
+    const u32 colors[4] = {kColShelfTop, kColShelfHorizon, kColFloorNear, kColFloorFar};
+    floor = std::clamp(floor, 0, h);
+    w = std::max(w, 1);
+    h = std::max(h, 1);
+    const std::size_t n = img.px.size();
+    const u32 probe = img.px[n / 3] ^ (img.px[n / 2] << 1) ^ (img.px[n * 2 / 3] << 2);
+    if (cache.img != &img || cache.img_w != img.w || cache.img_h != img.h || cache.w != w ||
+        cache.h != h || cache.floor != floor || cache.probe != probe ||
+        !std::equal(std::begin(colors), std::end(colors), std::begin(cache.colors))) {
+        cache.img = &img;
+        cache.img_w = img.w;
+        cache.img_h = img.h;
+        cache.w = w;
+        cache.h = h;
+        cache.floor = floor;
+        cache.probe = probe;
+        std::copy(std::begin(colors), std::end(colors), std::begin(cache.colors));
+        // The part of the picture that fills the screen, cut to the screen's shape.
+        float sx0 = u0 * img.w, sw = (u1 - u0) * img.w, sy0 = 0.0f, sh = static_cast<float>(img.h);
+        const float aspect = static_cast<float>(w) / h;
+        if (sw / sh > aspect) {
+            sx0 += (sw - sh * aspect) / 2;
+            sw = sh * aspect;
+        } else {
+            sy0 += (sh - sw / aspect) / 2;
+            sh = sw / aspect;
+        }
+        // Shrunk to a small grid (each cell the mean of a few samples), then drawn back up
+        // smoothly: a blur for next to nothing.
+        constexpr int GW = 48, GH = 27;
+        u32 grid[GH][GW][3];
+        for (int gy = 0; gy < GH; ++gy) {
+            for (int gx = 0; gx < GW; ++gx) {
+                u32 sum[3] = {0, 0, 0};
+                for (int k = 0; k < 16; ++k) {
+                    const float fx = sx0 + sw * (gx + (k % 4 + 0.5f) / 4) / GW;
+                    const float fy = sy0 + sh * (gy + (k / 4 + 0.5f) / 4) / GH;
+                    const int ix = std::clamp(static_cast<int>(fx), 0, img.w - 1);
+                    const int iy = std::clamp(static_cast<int>(fy), 0, img.h - 1);
+                    const u32 p = img.px[static_cast<std::size_t>(iy) * img.w + ix];
+                    sum[0] += p & 0xFF;
+                    sum[1] += (p >> 8) & 0xFF;
+                    sum[2] += (p >> 16) & 0xFF;
+                }
+                for (int ch = 0; ch < 3; ++ch) {
+                    grid[gy][gx][ch] = sum[ch] / 16;
+                }
+            }
+        }
+        // Across first, for each row of the grid; then down.
+        std::vector<u32> across(static_cast<std::size_t>(GH) * w * 3);
+        for (int gy = 0; gy < GH; ++gy) {
+            for (int x = 0; x < w; ++x) {
+                const float g = std::clamp((x + 0.5f) * GW / w - 0.5f, 0.0f, GW - 1.0f);
+                const int a = static_cast<int>(g), b = std::min(a + 1, GW - 1);
+                const u32 f = static_cast<u32>((g - a) * 256.0f);
+                for (int ch = 0; ch < 3; ++ch) {
+                    across[(static_cast<std::size_t>(gy) * w + x) * 3 + ch] =
+                        (grid[gy][a][ch] * (256 - f) + grid[gy][b][ch] * f) >> 8;
+                }
+            }
+        }
+        cache.px.resize(static_cast<std::size_t>(w) * h);
+        for (int y = 0; y < h; ++y) {
+            const float g = std::clamp((y + 0.5f) * GH / h - 0.5f, 0.0f, GH - 1.0f);
+            const int a = static_cast<int>(g), b = std::min(a + 1, GH - 1);
+            const u32 f = static_cast<u32>((g - a) * 256.0f);
+            // Mostly the wall or the floor, a little of the picture; less of it on the floor,
+            // where the reflections are.
+            u32 base;
+            u32 keep; // Of the picture, out of 256.
+            if (y < floor) {
+                base = MixColor(colors[0], colors[1], floor <= 1 ? 0.0f : y / float(floor - 1));
+                keep = g_theme_light ? 70 : 92;
+            } else {
+                const int fh = h - floor;
+                base = MixColor(colors[2], colors[3], fh <= 1 ? 0.0f : (y - floor) / float(fh - 1));
+                keep = g_theme_light ? 44 : 56;
+            }
+            const u32 br = base & 0xFF, bg = (base >> 8) & 0xFF, bb = (base >> 16) & 0xFF;
+            const u32* ra = &across[static_cast<std::size_t>(a) * w * 3];
+            const u32* rb = &across[static_cast<std::size_t>(b) * w * 3];
+            u32* out = &cache.px[static_cast<std::size_t>(y) * w];
+            for (int x = 0; x < w; ++x) {
+                const u32 pr = (ra[x * 3] * (256 - f) + rb[x * 3] * f) >> 8;
+                const u32 pg = (ra[x * 3 + 1] * (256 - f) + rb[x * 3 + 1] * f) >> 8;
+                const u32 pb = (ra[x * 3 + 2] * (256 - f) + rb[x * 3 + 2] * f) >> 8;
+                const u32 r = (pr * keep + br * (256 - keep)) >> 8;
+                const u32 gg = (pg * keep + bg * (256 - keep)) >> 8;
+                const u32 bl = (pb * keep + bb * (256 - keep)) >> 8;
+                out[x] = 0xFF000000u | (bl << 16) | (gg << 8) | r;
+            }
+        }
+    }
+    const int cw = std::min(w, c.Width());
+    const int ch = std::min(h, c.Height());
+    u32* const data = c.Data();
+    for (int row = 0; row < ch; ++row) {
+        const u32* src = &cache.px[static_cast<std::size_t>(row) * w];
+        std::copy(src, src + cw, data + static_cast<std::size_t>(row) * c.Width());
+    }
+}
+
 /// A disc with a soft edge. `r_inner` > 0 makes it a ring.
 inline void FillDisc(Canvas& c, float cx, float cy, float r, u32 color, float r_inner = 0.0f) {
     const int x0 = static_cast<int>(std::floor(cx - r - 1)), x1 = static_cast<int>(cx + r + 2);
@@ -247,7 +364,7 @@ inline void BlitQuad(Canvas& c, const Image& img, const Quad& q, float u0, float
 // ---------------------------------------------------------------------------------------------
 // Icons, drawn from primitives so they scale and need no assets.
 
-enum class Icon { Gear, Power, Search, Flip, Shelf, Info, Refresh, Back, Warning, Check, Link };
+enum class Icon { Gear, Power, Search, Flip, Shelf, Info, Refresh, Back, Warning, Check, Link, Play };
 
 inline void DrawIcon(Canvas& c, Icon icon, float cx, float cy, float size, u32 color) {
     const float r = size / 2;
@@ -319,6 +436,15 @@ inline void DrawIcon(Canvas& c, Icon icon, float cx, float cy, float size, u32 c
                    color);
         StrokeLine(c, cx - r * 0.18f, cy + r * 0.55f, cx + r * 0.78f, cy - r * 0.50f, w * 1.2f,
                    color);
+        break;
+    case Icon::Play: // A triangle pointing right, filled with strokes (nx2-flow's).
+        for (int i = 0; i <= 8; ++i) {
+            const float t = i / 8.0f;
+            StrokeLine(c, cx - r * 0.45f, cy - r * 0.70f * (1.0f - t),
+                       cx - r * 0.45f + r * 1.15f * (1.0f - t), cy, w, color);
+            StrokeLine(c, cx - r * 0.45f, cy + r * 0.70f * (1.0f - t),
+                       cx - r * 0.45f + r * 1.15f * (1.0f - t), cy, w, color);
+        }
         break;
     case Icon::Link: {
         // A signal: a dot and two arcs fanning up from it.
@@ -707,13 +833,26 @@ inline void FillBoxTriangle(Canvas& c, const Image* img, u32 solid, const BoxFac
 
 inline void DrawTextBack(Canvas& c, Font& font, const ShelfItem& item, int x, int y, int w, int h);
 
+/// Where something ended up on screen: a box round it, for a finger to find it by.
+struct ScreenRect {
+    float x0{}, y0{}, x1{}, y1{};
+
+    bool Empty() const {
+        return x1 <= x0 || y1 <= y0;
+    }
+    bool Contains(float x, float y) const {
+        return x >= x0 && x < x1 && y >= y0 && y < y1;
+    }
+};
+
 /// Draws one game as a case: front, back, spine and the plain sides, whichever of them
 /// face the eye. A full wrap supplies the back and the spine; a front-only cover gets a
 /// spine in its own colours and the text back once it is square on. A game with no cover
 /// wears its icon on the front. With `mirror_floor` at or above zero the case is drawn as
-/// its own reflection in a floor at that height.
-inline void DrawCase3D(Canvas& c, Font& font, const ShelfItem& item, const BoxPose& pose,
-                       u32 shade_to, bool smooth, float mirror_floor = -1.0f) {
+/// its own reflection in a floor at that height. Returns the box round what it drew (empty
+/// for a reflection).
+inline ScreenRect DrawCase3D(Canvas& c, Font& font, const ShelfItem& item, const BoxPose& pose,
+                             u32 shade_to, bool smooth, float mirror_floor = -1.0f) {
     static Image icon_face;
     const Image* art = item.cover != nullptr && !item.cover->Empty() ? item.cover : nullptr;
     bool wrap = art != nullptr && item.full_wrap;
@@ -792,6 +931,7 @@ inline void DrawCase3D(Canvas& c, Font& font, const ShelfItem& item, const BoxPo
         {{{-1, 1, -1}, {1, 1, -1}, {1, 1, 1}, {-1, 1, 1}}, {0, 1, 0}, 5},
     };
     const float mirror_span = H * 0.42f;
+    ScreenRect drawn{1e9f, 1e9f, -1e9f, -1e9f};
     for (const Face& face : faces) {
         BoxVertex v[4];
         for (int i = 0; i < 4; ++i) {
@@ -802,6 +942,14 @@ inline void DrawCase3D(Canvas& c, Font& font, const ShelfItem& item, const BoxPo
             (v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[1].y - v[0].y) * (v[2].x - v[0].x);
         if (facing <= 0.5f) {
             continue;
+        }
+        if (mirror_floor < 0.0f) {
+            for (const BoxVertex& vertex : v) {
+                drawn.x0 = std::min(drawn.x0, vertex.x);
+                drawn.y0 = std::min(drawn.y0, vertex.y);
+                drawn.x1 = std::max(drawn.x1, vertex.x);
+                drawn.y1 = std::max(drawn.y1, vertex.y);
+            }
         }
         const P3 n = turn(static_cast<float>(face.normal[0]), static_cast<float>(face.normal[1]),
                           static_cast<float>(face.normal[2]));
@@ -868,6 +1016,7 @@ inline void DrawCase3D(Canvas& c, Font& font, const ShelfItem& item, const BoxPo
                          static_cast<int>(v[1].x - v[0].x), static_cast<int>(v[3].y - v[0].y));
         }
     }
+    return drawn.Empty() ? ScreenRect{} : drawn;
 }
 
 /// The back of a case that has no back artwork: what is known about the game, as text.
@@ -897,6 +1046,13 @@ inline void DrawTextBack(Canvas& c, Font& font, const ShelfItem& item, int x, in
     }
 }
 
+/// One case as drawn: its place on the shelf (ShelfView::selected counts the same way) and
+/// the box round it on screen.
+struct ShelfHit {
+    int place{};
+    ScreenRect rect;
+};
+
 struct ShelfView {
     int x{}, y{}, w{}, h{}; // Area the shelf may use.
     ShelfStyle style{ShelfStyle::Coverflow};
@@ -910,11 +1066,28 @@ struct ShelfView {
     float look_scale{1.0f};     // Forward: nearer or farther (ZL / ZR).
     float look_x{}, look_y{};   // Forward: the view moved sideways and up or down, pixels.
     bool loop{}; // Endless: past the last game the first comes again (position runs on past count).
+    /// The place of the selected game, which `position` eases towards: it is the one that
+    /// turns over and comes forward, even while the shelf is still sliding to it.
+    /// kNoPlace: the place nearest `position`.
+    int selected{kNoPlace};
+    /// Not drawn at all: the selected game while a view of its own shows it (the zoom).
+    bool hide_selected{};
+    /// When set, every case drawn is added to it, nearest last (ShelfHit).
+    std::vector<ShelfHit>* hits{};
+
+    static constexpr int kNoPlace = -0x7FFFFFFF;
 };
+
 
 /// The game a place on an endless shelf shows (a place's index runs on past either end).
 inline int ShelfIndex(const ShelfView& v, int place) {
     return v.loop && v.count > 0 ? ((place % v.count) + v.count) % v.count : place;
+}
+
+/// The place of the selected game (ShelfView::selected).
+inline int ShelfSelected(const ShelfView& v) {
+    return v.selected != ShelfView::kNoPlace ? v.selected
+                                             : static_cast<int>(std::lround(v.position));
 }
 
 inline float ShelfCaseHeight(const ShelfView& v) {
@@ -959,12 +1132,9 @@ inline BoxPose ForwardPose(const ShelfView& v, BoxPose pose) {
     return pose;
 }
 
-/// Darkens the shelf behind a case that has been brought forward.
-inline void DimShelf(Canvas& c, const ShelfView& v, u32 towards) {
-    if (v.zoom <= 0.01f) {
-        return;
-    }
-    const u32 lose = static_cast<u32>(std::clamp(v.zoom, 0.0f, 1.0f) * 150.0f);
+/// Moves the whole screen towards `towards`: by `amount` of 256.
+inline void DimScreen(Canvas& c, u32 towards, u32 amount) {
+    const u32 lose = std::min(amount, 256u);
     const u32 keep = 256 - lose;
     const u32 tr = (towards & 0xFF) * lose, tg = ((towards >> 8) & 0xFF) * lose,
               tb = ((towards >> 16) & 0xFF) * lose;
@@ -982,6 +1152,14 @@ inline void DimShelf(Canvas& c, const ShelfView& v, u32 towards) {
     }
 }
 
+/// Darkens the shelf behind a case that has been brought forward.
+inline void DimShelf(Canvas& c, const ShelfView& v, u32 towards) {
+    if (v.zoom <= 0.01f) {
+        return;
+    }
+    DimScreen(c, towards, static_cast<u32>(std::clamp(v.zoom, 0.0f, 1.0f) * 150.0f));
+}
+
 /// The styles made of real cases: a bookshelf of spines, a pile the selected game is drawn
 /// out of, and a showroom row.
 inline void DrawShelfCases(Canvas& c, Font& font, const ShelfView& v,
@@ -991,6 +1169,7 @@ inline void DrawShelfCases(Canvas& c, Font& font, const ShelfView& v,
     const float cx = v.x + v.w / 2.0f;
     const float floor = ShelfFloorY(v);
     const int centre = static_cast<int>(std::lround(v.position));
+    const int chosen = ShelfSelected(v);
     const u32 shade_to = g_theme_light ? kColShelfHorizon : MakeColor(0, 0, 0);
     const float wobble_on = g_shelf_floating ? 1.0f : 0.0f;
     constexpr float half_pi = 1.5707963f;
@@ -1002,7 +1181,9 @@ inline void DrawShelfCases(Canvas& c, Font& font, const ShelfView& v,
         const float t = std::min(ad, 1.0f);
         const float ease = t * t * (3.0f - 2.0f * t);
         const float beyond = std::max(0.0f, ad - 1.0f);
-        const float sway = wobble_on * std::sin(v.time * 1.2f + index * 2.1f);
+        // Each game sways to its own beat: the game's, not its place's, so the beat carries
+        // on when an endless shelf's places are counted again from the games' own.
+        const float sway = wobble_on * std::sin(v.time * 1.2f + ShelfIndex(v, index) * 2.1f);
         BoxPose p;
         switch (v.style) {
         case ShelfStyle::Bookshelf: {
@@ -1072,7 +1253,10 @@ inline void DrawShelfCases(Canvas& c, Font& font, const ShelfView& v,
         if (!v.loop && (index < 0 || index >= v.count)) {
             return;
         }
-        const bool selected = index == centre;
+        const bool selected = index == chosen;
+        if (selected && v.hide_selected) {
+            return;
+        }
         BoxPose p = pose_for(index);
         if (pile && !selected && index - v.position + 4.0f < -0.4f) {
             return; // Under the floor: the pile goes on, out of sight.
@@ -1087,34 +1271,44 @@ inline void DrawShelfCases(Canvas& c, Font& font, const ShelfView& v,
         if (mirror) {
             DrawCase3D(c, font, item, p, shade_to, false, floor);
         } else {
-            DrawCase3D(c, font, item, p, shade_to, selected);
+            const ScreenRect drawn = DrawCase3D(c, font, item, p, shade_to, selected);
+            if (v.hits != nullptr && !drawn.Empty()) {
+                v.hits->push_back({index, drawn});
+            }
         }
     };
 
+    // Every place but the selected game's, which is drawn last, over the rest.
+    const auto others = [&](bool mirror) {
+        for (int k = reach; k >= 1; --k) {
+            for (const int place : {centre - k, centre + k}) {
+                if (place != chosen) {
+                    draw(place, mirror);
+                }
+            }
+        }
+        if (centre != chosen) {
+            draw(centre, mirror);
+        }
+    };
     if (pile) {
         // Bottom to top, so each case covers the one under it.
         for (int k = -reach; k <= reach; ++k) {
-            if (centre + k != centre) {
+            if (centre + k != chosen) {
                 draw(centre + k, false);
             }
         }
     } else {
         if (g_shelf_reflections) {
-            for (int k = reach; k >= 1; --k) {
-                draw(centre - k, true);
-                draw(centre + k, true);
-            }
+            others(true);
         }
-        for (int k = reach; k >= 1; --k) {
-            draw(centre - k, false);
-            draw(centre + k, false);
-        }
+        others(false);
     }
     DimShelf(c, v, shade_to);
     if (g_shelf_reflections && v.zoom < 0.5f) {
-        draw(centre, true);
+        draw(chosen, true);
     }
-    draw(centre, false);
+    draw(chosen, false);
 }
 
 /// Draws the shelf. `get` supplies each game on demand, so nothing is built for games that are
@@ -1133,24 +1327,44 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
     const float cx = v.x + v.w / 2.0f;
     const float floor = ShelfFloorY(v);
     const int centre = static_cast<int>(std::lround(v.position));
+    const int chosen = ShelfSelected(v);
     constexpr int reach = 5;
     // Covers darken into the backdrop: towards black on dark, towards the floor on light.
     const u32 shade_to = g_theme_light ? kColShelfHorizon : MakeColor(0, 0, 0);
     static Image icon_image; // Reused: an icon is copied into it to be drawn like a cover.
 
     const auto draw_one = [&](int index) {
+        if (!v.loop && (index < 0 || index >= v.count)) {
+            return;
+        }
+        const int game = ShelfIndex(v, index);
         const float d = index - v.position;
         const float away = std::min(std::abs(d), 1.0f);
         const ShelfPose p = PoseFor(v.style, d, cx, case_h);
-        // Games that are not selected hover, each to its own beat.
+        // Games that are not selected hover, each to its own beat (the game's, not its
+        // place's, so it carries on when an endless shelf counts its places again).
         const float bob = !g_shelf_floating ? 0.0f
                                             : away * case_h * 0.014f *
-                                                  (1.0f + std::sin(v.time * 1.7f + index * 1.9f));
+                                                  (1.0f + std::sin(v.time * 1.7f + game * 1.9f));
         const float gap = p.lift + bob;
         const bool left_side = d < 0;
+        const bool selected = index == chosen;
+        if (selected && v.hide_selected) {
+            return;
+        }
+        const auto hit = [&](float x0, float y0, float x1, float y1) {
+            if (v.hits != nullptr && x1 > x0 && y1 > y0) {
+                v.hits->push_back({index, {x0, y0, x1, y1}});
+            }
+        };
+        // Wholly off the screen: not drawn, and its cover is not asked for (nor made).
+        // The selected game may come forward from there, so it always is.
+        const float reach_x = p.width / 2 + case_h * 0.10f;
+        if (!selected && (p.cx + reach_x < v.x || p.cx - reach_x > v.x + v.w)) {
+            return;
+        }
 
-        const ShelfItem item = get(ShelfIndex(v, index));
-        const bool selected = index == centre;
+        const ShelfItem item = get(game);
         const float turn = selected ? v.flip : 0.0f;
         const bool show_back = turn > 0.5f;
         // Turning about the vertical axis: the case narrows to nothing, then widens again
@@ -1172,12 +1386,15 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
             const float lean = v.style == ShelfStyle::Coverflow ? 1.10f
                                : v.style == ShelfStyle::Shelf   ? 0.42f
                                                                 : 0.0f;
-            box.yaw = -d * lean;
+            // No further round than a game at the side is turned: the selected one can
+            // still be several places off while the shelf slides to it.
+            box.yaw = -std::clamp(d, -1.0f, 1.0f) * lean;
             const BoxPose forward = ForwardPose(v, box);
             if (g_shelf_reflections && v.zoom < 0.5f) {
                 DrawCase3D(c, font, item, forward, shade_to, false, floor);
             }
-            DrawCase3D(c, font, item, forward, shade_to, true);
+            const ScreenRect drawn = DrawCase3D(c, font, item, forward, shade_to, true);
+            hit(drawn.x0, drawn.y0, drawn.x1, drawn.y1);
             return;
         }
 
@@ -1193,6 +1410,7 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
                 DrawTextBack(c, font, item, static_cast<int>(p.cx - w / 2),
                              static_cast<int>(floor - case_h), static_cast<int>(w),
                              static_cast<int>(case_h));
+                hit(p.cx - w / 2, floor - case_h, p.cx + w / 2, floor);
                 return;
             }
             Quad q;
@@ -1200,6 +1418,7 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
             q.x1 = p.cx + side * squash / 2;
             q.h0 = q.h1 = side;
             q.top0 = q.top1 = floor - gap - side - rise;
+            hit(q.x0, q.top0, q.x1, q.top0 + side);
             if (has_icon) {
                 const Image* icon_src = item.icon_image;
                 if (icon_src == nullptr || icon_src->Empty()) {
@@ -1237,7 +1456,7 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
         q.h1 = p.h_near + (h_right - p.h_near) * away;
         if (g_shelf_floating && g_shelf_cases && !selected) {
             // Hovering turns them a touch to and fro, enough to catch a side.
-            const float lean = 0.022f * away * std::sin(v.time * 1.25f + index * 2.1f);
+            const float lean = 0.022f * away * std::sin(v.time * 1.25f + game * 2.1f);
             q.h0 *= 1.0f + lean;
             q.h1 *= 1.0f - lean;
         }
@@ -1250,6 +1469,7 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
             u0 = show_back ? 0.0f : 1.0f - kWrapFace;
             u1 = show_back ? kWrapFace : 1.0f;
         }
+        hit(q.x0, std::min(q.top0, q.top1), q.x1, floor - gap);
         if (show_back && !item.full_wrap) {
             DrawTextBack(c, font, item, static_cast<int>(q.x0), static_cast<int>(q.top0),
                          static_cast<int>(q.x1 - q.x0), static_cast<int>(q.h0));
@@ -1302,17 +1522,17 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
 
     // Far to near, so nearer covers overlap the ones behind; the selected one goes last.
     for (int k = reach; k >= 1; --k) {
-        if (v.loop || centre - k >= 0) {
-            draw_one(centre - k);
-        }
-        if (v.loop || centre + k < v.count) {
-            draw_one(centre + k);
+        for (const int place : {centre - k, centre + k}) {
+            if (place != chosen) {
+                draw_one(place);
+            }
         }
     }
-    DimShelf(c, v, shade_to);
-    if (v.loop || (centre >= 0 && centre < v.count)) {
+    if (centre != chosen) {
         draw_one(centre);
     }
+    DimShelf(c, v, shade_to);
+    draw_one(chosen);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1506,6 +1726,8 @@ struct HomeView {
     int screen_h{};
     ShelfStyle style{ShelfStyle::Coverflow};
     float position{};
+    int selected{ShelfView::kNoPlace}; // The selected game's place (ShelfView::selected).
+    bool hide_selected{};              // ShelfView::hide_selected.
     int count{};
     bool loop{}; // An endless shelf (ShelfView::loop).
     float flip{};
@@ -1527,6 +1749,10 @@ struct HomeView {
     float look_x{}, look_y{};
     bool forward{};             // A case is forward: A starts it, B puts it back.
     int link_state{};           // Toronja Link: 0 off, 1 waiting, 2 connected, 3 failed.
+    /// Behind the shelf, dimmed: the selected game's cover (`backdrop_wrap`: a full wrap, of
+    /// which the front is used). Null: the plain wall and floor.
+    const Image* backdrop{};
+    bool backdrop_wrap{};
 };
 
 /// One pill of the bar, with where it ended up (for touch).
@@ -1545,7 +1771,54 @@ struct HomeLayout {
     int shelf_x{}, shelf_y{}, shelf_w{}, shelf_h{};
     HomePill pills[5]{};
     int pill_count{};
+    std::vector<ShelfHit> cases; // Every case drawn, nearest last.
 };
+
+/// One action of the bar under the shelf.
+struct BarPill {
+    const char* hint;
+    const char* label;
+    char action; // HomePill::action; 0 for one that is only said, not touched.
+};
+
+/// Draws the bar of actions along `cy`: as buttons (`style` 0) or as plain text (1); 2 draws
+/// nothing. Where each one ended up goes to `out`, at most `max` of them. Returns how many.
+inline int DrawBar(Canvas& c, Font& font, int screen_w, int cy, std::span<const BarPill> pills,
+                   int style, HomePill* out, int max) {
+    int n = 0;
+    if (style == 1) {
+        // Plain text: the button in the bright colour, what it does beside it.
+        constexpr int size = 17, inner = 8, between = 30;
+        int total = 0;
+        for (const BarPill& p : pills) {
+            total += font.Measure(p.hint, size) + inner + font.Measure(p.label, size) + between;
+        }
+        int px = (screen_w - (total - between)) / 2;
+        for (const BarPill& p : pills) {
+            const int hint_w = font.Draw(c, px, cy + 6, p.hint, size, kColText);
+            const int label_w = font.Draw(c, px + hint_w + inner, cy + 6, p.label, size, kColTextDim);
+            const int w = hint_w + inner + label_w;
+            if (n < max) {
+                out[n++] = {px - 8, cy - 17, w + 16, 34, p.action};
+            }
+            px += w + between;
+        }
+    } else if (style == 0) {
+        int total = 0;
+        for (const BarPill& p : pills) {
+            total += PillWidth(font, p.hint, p.label) + 10;
+        }
+        int px = (screen_w - (total - 10)) / 2;
+        for (const BarPill& p : pills) {
+            const int w = DrawPill(c, font, px, cy - 17, p.hint, p.label, p.action == 'A');
+            if (n < max) {
+                out[n++] = {px, cy - 17, w, 34, p.action};
+            }
+            px += w + 10;
+        }
+    }
+    return n;
+}
 
 inline HomeLayout LayoutHome(int screen_w, int screen_h) {
     HomeLayout l;
@@ -1577,6 +1850,9 @@ inline HomeLayout DrawHome(Canvas& c, Font& font, const HomeView& v,
     shelf.h = l.shelf_h;
     shelf.style = v.style;
     shelf.position = v.position;
+    shelf.selected = v.selected;
+    shelf.hide_selected = v.hide_selected;
+    shelf.hits = &l.cases;
     shelf.count = v.count;
     shelf.loop = v.loop;
     shelf.flip = v.flip;
@@ -1591,7 +1867,12 @@ inline HomeLayout DrawHome(Canvas& c, Font& font, const HomeView& v,
     // Backdrop: a wall that brightens towards the horizon, then a floor that takes the
     // reflections and falls away into the bottom of the screen.
     const int floor = static_cast<int>(ShelfFloorY(shelf));
-    FillBackdrop(c, v.screen_w, v.screen_h, floor);
+    if (v.backdrop != nullptr && !v.backdrop->Empty()) {
+        FillPictureBackdrop(c, v.screen_w, v.screen_h, floor, *v.backdrop,
+                            v.backdrop_wrap ? 1.0f - kWrapFace : 0.0f, 1.0f);
+    } else {
+        FillBackdrop(c, v.screen_w, v.screen_h, floor);
+    }
 
     // Top line: the app on the left, where we are in the library on the right.
     const int name_w = font.Draw(c, 28, 40, v.app_name, 24, kColText);
@@ -1653,11 +1934,7 @@ inline HomeLayout DrawHome(Canvas& c, Font& font, const HomeView& v,
         FillDisc(c, bx, by, 6.5f + 2.5f * pulse, colour);
     }
     DrawRoundButton(c, font, Icon::Power, l.exit_cx, l.exit_cy, l.button_radius, "", false);
-    struct Pill {
-        const char* hint;
-        const char* label;
-        char action;
-    };
+    using Pill = BarPill;
     const Pill full[] = {{"A", "Play", 'A'},     {"X", "Flip", 'X'},  {"Y", "Search", 'Y'},
                          {"L R", "Style", 'S'}, {"+", "Details", 'D'}};
     const Pill narrow[] = {{"A", "Play", 'A'}, {"X", "Flip", 'X'}, {"Y", "Search", 'Y'}};
@@ -1668,33 +1945,182 @@ inline HomeLayout DrawHome(Canvas& c, Font& font, const HomeView& v,
     const std::span<const Pill> pills = v.forward   ? std::span<const Pill>{brought}
                                         : v.compact ? std::span<const Pill>{narrow}
                                                     : std::span<const Pill>{full};
-    if (v.count > 0 && v.bar_style == 1) {
-        // Plain text: the button in the bright colour, what it does beside it.
-        constexpr int size = 17, inner = 8, between = 30;
-        int total = 0;
-        for (const Pill& p : pills) {
-            total += font.Measure(p.hint, size) + inner + font.Measure(p.label, size) + between;
+    if (v.count > 0) {
+        l.pill_count = DrawBar(c, font, v.screen_w, l.options_cy, pills, v.bar_style, l.pills,
+                               static_cast<int>(std::size(l.pills)));
+    }
+    return l;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The zoom (after nx2-flow's, itself after WiiFlow's): the chosen game's case flies to the
+// left of the screen and sways there; beside it a card says what the game is, with a round
+// button to start it and one for its settings.
+
+/// A line of facts: a label and its value. `tone` 0 plain, 1 bright (something there), 2 dim
+/// (nothing there).
+struct FactRow {
+    std::string label;
+    std::string value;
+    int tone{};
+};
+
+struct ZoomView {
+    int screen_w{}, screen_h{};
+    float zoom{};      // 0 at its place on the shelf .. 1 forward; eased by the caller.
+    float flip{};      // 0 front .. 1 back (X).
+    float time{};      // Seconds: the sway.
+    float spin_yaw{};  // Turned by hand (the right stick), radians.
+    float spin_pitch{};
+    ScreenRect from;   // Where the case stood on the shelf; empty: the middle of the shelf.
+    std::string_view title;
+    std::string_view publisher;
+    std::span<const FactRow> facts;
+    int focus{};       // The lit button: 0 Start, 1 Game Settings.
+    bool active{true}; // It has the buttons: false on its way back to the shelf.
+    int bar_style{};   // HomeView::bar_style.
+};
+
+struct ZoomLayout {
+    ScreenRect case_rect;
+    ScreenRect buttons[2]; // Start, Game Settings.
+    HomePill pills[4]{};
+    int pill_count{};
+};
+
+inline ZoomLayout DrawZoom(Canvas& c, Font& font, const ZoomView& v, const ShelfItem& item) {
+    ZoomLayout l;
+    const int W = v.screen_w, H = v.screen_h;
+    const float z = std::clamp(v.zoom, 0.0f, 1.0f);
+    const float t = z * z * (3.0f - 2.0f * z);
+    DimScreen(c, g_theme_light ? MakeColor(0xF2, 0xF2, 0xF2) : MakeColor(0x10, 0x11, 0x13),
+              static_cast<u32>(0xD8 * t));
+
+    // Where the case goes: the left of the screen, large; on a screen standing upright, the
+    // top, with the card under it.
+    const bool upright = H > W;
+    float big, to_x, to_y;
+    if (upright) {
+        big = std::min(H * 0.34f, W * 0.78f / kCaseAspect);
+        to_x = W * 0.5f;
+        to_y = 70.0f + big / 2;
+    } else {
+        big = std::min(H * 0.62f, W * 0.46f / kCaseAspect);
+        to_x = W * 0.30f;
+        to_y = H * 0.47f;
+    }
+    ScreenRect from = v.from;
+    if (from.Empty()) {
+        ShelfView sv;
+        sv.y = 58;
+        sv.w = W;
+        sv.h = H - 58 - 164;
+        const float ch = ShelfCaseHeight(sv), cy = sv.y + sv.h * 0.47f;
+        from = {W / 2.0f - ch * kCaseAspect / 2, cy - ch / 2, W / 2.0f + ch * kCaseAspect / 2,
+                cy + ch / 2};
+    }
+    const float from_x = (from.x0 + from.x1) / 2, from_y = (from.y0 + from.y1) / 2;
+    const float from_h = from.y1 - from.y0;
+    BoxPose pose;
+    pose.cx = from_x + (to_x - from_x) * t;
+    pose.cy = from_y + (to_y - from_y) * t;
+    pose.h = from_h + (big - from_h) * t;
+    // It sways a little to and fro once it is there, as on a stand.
+    pose.yaw = 0.16f * std::sin(v.time * 0.8f) * t - 3.14159265f * v.flip + v.spin_yaw;
+    pose.pitch = 0.035f * std::sin(v.time * 0.6f) * t + v.spin_pitch;
+    const Image* art = item.cover != nullptr && !item.cover->Empty() ? item.cover : item.icon_image;
+    if (g_shelf_cases || art == nullptr || art->Empty()) {
+        l.case_rect = DrawCase3D(c, font, item, pose, kColShelfTop, true);
+    } else {
+        // Flat pictures: it narrows to nothing and widens again to turn over.
+        const bool back = v.flip > 0.5f;
+        const bool square = art != item.cover;
+        const float turn = std::max(0.02f, std::abs(std::cos(3.14159265f * v.flip)));
+        const float fw = pose.h * (square ? 1.0f : kCaseAspect) * turn;
+        Quad q;
+        q.x0 = pose.cx - fw / 2;
+        q.x1 = pose.cx + fw / 2;
+        q.top0 = q.top1 = pose.cy - pose.h / 2;
+        q.h0 = q.h1 = pose.h;
+        if (back && !(item.full_wrap && !square)) {
+            DrawTextBack(c, font, item, static_cast<int>(q.x0), static_cast<int>(q.top0),
+                         static_cast<int>(fw), static_cast<int>(pose.h));
+        } else {
+            const float u0 = item.full_wrap && !square ? (back ? 0.0f : 1.0f - kWrapFace) : 0.0f;
+            const float u1 = item.full_wrap && !square ? (back ? kWrapFace : 1.0f) : 1.0f;
+            BlitQuad(c, *art, q, u0, u1, 0.0f, kColShelfTop, false, true);
         }
-        int px = (v.screen_w - (total - between)) / 2;
-        for (const Pill& p : pills) {
-            const int hint_w = font.Draw(c, px, l.options_cy + 6, p.hint, size, kColText);
-            const int label_w =
-                font.Draw(c, px + hint_w + inner, l.options_cy + 6, p.label, size, kColTextDim);
-            const int w = hint_w + inner + label_w;
-            l.pills[l.pill_count++] = {px - 8, l.options_cy - 17, w + 16, 34, p.action};
-            px += w + between;
+        l.case_rect = {q.x0, q.top0, q.x1, q.top0 + pose.h};
+    }
+    if (t < 0.2f) {
+        return l;
+    }
+
+    // Beside it, on a card of its own so the shelf doesn't show through the text: what the
+    // game is, and the two buttons.
+    int px, pw, card_y, card_h, ty;
+    if (upright) {
+        px = 60;
+        pw = W - 120;
+        card_y = static_cast<int>(to_y + big / 2 + 30 + (1.0f - t) * 140);
+        card_h = H - 110 - card_y;
+        ty = card_y + 54;
+    } else {
+        px = static_cast<int>(to_x + big * kCaseAspect / 2 + 70 + (1.0f - t) * 140);
+        pw = W - 60 - px;
+        card_y = 96;
+        card_h = H - 96 - 100;
+        ty = 150;
+    }
+    c.FillRoundRect(px - 36, card_y, W - px, card_h, 18,
+                    WithAlpha(kColBg, t >= 0.99f ? 0xFF : static_cast<u8>(0xF4 * t)));
+    std::vector<std::string> lines = WrapLines(font, v.title, 32, pw);
+    if (lines.size() > 2) {
+        lines.resize(2);
+        lines.back() = font.Truncate(lines.back() + " ...", 32, pw);
+    }
+    for (const std::string& line : lines) {
+        font.Draw(c, px, ty, line, 32, kColText);
+        ty += 40;
+    }
+    if (!v.publisher.empty()) {
+        font.Draw(c, px, ty - 6, font.Truncate(v.publisher, 18, pw), 18, kColTextDim);
+        ty += 24;
+    }
+    ty += 14;
+    const int label_w = std::min(130, pw / 3);
+    for (const FactRow& fact : v.facts) {
+        font.Draw(c, px, ty, font.Truncate(fact.label, 16, label_w - 8), 16, kColTextDim);
+        font.Draw(c, px + label_w, ty, font.Truncate(fact.value, 17, pw - label_w), 17,
+                  fact.tone == 1 ? kColAccent : fact.tone == 2 ? kColTextDim : kColText);
+        ty += 25;
+    }
+
+    constexpr int radius = 40;
+    const int by = std::max(ty + 18 + radius, card_y + card_h - 72 - radius);
+    const struct {
+        Icon icon;
+        const char* label;
+    } buttons[] = {{Icon::Play, "Start"}, {Icon::Gear, "Game Settings"}};
+    for (int k = 0; k < 2; ++k) {
+        const int bx = px + radius + 10 + k * 180;
+        const bool lit = v.active && v.focus == k;
+        if (lit) {
+            FillDisc(c, static_cast<float>(bx), static_cast<float>(by), radius + 6.0f, kColAccent);
         }
-    } else if (v.count > 0 && v.bar_style == 0) {
-        int total = 0;
-        for (const Pill& p : pills) {
-            total += PillWidth(font, p.hint, p.label) + 10;
-        }
-        int px = (v.screen_w - (total - 10)) / 2;
-        for (const Pill& p : pills) {
-            const int w = DrawPill(c, font, px, l.options_cy - 17, p.hint, p.label, p.action == 'A');
-            l.pills[l.pill_count++] = {px, l.options_cy - 17, w, 34, p.action};
-            px += w + 10;
-        }
+        DrawRoundButton(c, font, buttons[k].icon, bx, by, radius, "", lit);
+        font.Draw(c, bx - font.Measure(buttons[k].label, 19) / 2, by + radius + 30,
+                  buttons[k].label, 19, lit ? kColAccent : kColText);
+        l.buttons[k] = {static_cast<float>(bx - radius - 30), static_cast<float>(by - radius - 10),
+                        static_cast<float>(bx + radius + 30), static_cast<float>(by + radius + 40)};
+    }
+    if (v.active) {
+        const BarPill pills[] = {{"A", v.focus == 0 ? "Start" : "Game Settings", 'A'},
+                                 {"< >", "Choose", 0},
+                                 {"X", "Flip", 'X'},
+                                 {"B", "Back", 'B'}};
+        l.pill_count = DrawBar(c, font, W, H - 52, pills, v.bar_style, l.pills,
+                               static_cast<int>(std::size(l.pills)));
     }
     return l;
 }

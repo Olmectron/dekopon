@@ -74,6 +74,12 @@ bool IsShelfReflectionOn();
 void SetShelfReflectionOn(bool on);
 bool IsShelfFloatingOn();
 void SetShelfFloatingOn(bool on);
+/// The shelf goes round: past the last game the first comes again.
+bool IsShelfEndlessOn();
+void SetShelfEndlessOn(bool on);
+/// The selected game's cover, blurred and dimmed, behind the shelf.
+bool IsShelfCoverBackdropOn();
+void SetShelfCoverBackdropOn(bool on);
 /// The bar of button hints: 0 buttons, 1 plain text, 2 hidden.
 int GetShelfBarStyle();
 void SetShelfBarStyle(int style);
