@@ -241,11 +241,37 @@ port: what was tried, what the loader does and does not grant, and how each fix 
 
 ## Credits
 
+Toronja is built on the work of many people. Thank you to all of them.
+
 - **[Azahar](https://github.com/azahar-emu/azahar)** and, before it, Citra and Lime3DS: the
-  emulator.
+  emulator. GPL-3.0-or-later (some files still GPL-2.0-or-later).
 - **[Dekopon](https://github.com/PalindromicBreadLoaf/dekopon)** by PalindromicBreadLoaf: the
-  Switch port Toronja continues - the frontend it grew from, the Vulkan work on NXVK, save
-  management, the updater, USB storage and much else.
+  Switch port Toronja continues - the frontend it grew from, the Vulkan work on NXVK, the
+  deko3d renderer (the rewrite of December 2026 is merged here, with its scheduler, disk shader
+  cache, texture filters and 3D output), save management, the updater, USB storage and much
+  else. Toronja is merged with Dekopon's master as of 2026-12-10 on an Azahar base of
+  2026-12-02. GPL-3.0-or-later.
+- **[deko3d](https://github.com/devkitPro/deko3d)** by fincs and devkitPro: the Switch 1 GPU API
+  the deko3d renderer runs on, built from source with two fixes from SwitchWakerHD
+  (`externals/deko3d`). zlib.
+- **[uam](https://github.com/devkitPro/uam)** by fincs: the shader compiler built into the Switch 1
+  NRO for the deko3d renderer. zlib (its Mesa parts: MIT).
+- **[drako3d](https://github.com/ouncebrew/drako3d)** and **[uam2](https://github.com/ouncebrew/uam2)**
+  (ouncebrew, PalindromicBreadLoaf): deko3d and its shader compiler for the Switch 2 GPU, which
+  Dekopon's deko3d renderer uses there. zlib (uam2's Mesa parts: MIT).
+- **[libounce](https://github.com/ouncebrew/libounce)** (ISC), **[OunceVK](https://github.com/ouncebrew/ouncevk)**
+  and **[kaiHEN](https://github.com/ouncebrew/kaihen)** (GPL-2.0): homebrew on Switch 2 - the
+  system library, the Vulkan driver and the loader with its JIT.
+- **[NXVK](https://github.com/PalindromicBreadLoaf/nxvk)** (Mesa's NVK for Switch 1, MIT): Vulkan on
+  Switch 1.
+- **[3ds-nx](https://github.com/Olmectron/3ds-nx)** by Olmectron: the deko3d build with its fixes and
+  `dkgl`, an OpenGL layer on deko3d kept in `src/video_core/renderer_opengl/dkgl` for a future
+  port (not built yet). EUPL-1.2.
+- **[nx2-flow](https://github.com/Olmectron/nx2-flow)** by Olmectron: the shelf improvements of the
+  library (easing, made-up covers, the endless shelf, the pressed ring and more).
+- **[lsfg-nx](https://github.com/PalindromicBreadLoaf/lsfg-nx)** and
+  **[lsfg-vk](https://github.com/PancakeTAS/lsfg-vk)**: frame generation; the code is in the tree
+  but not built into Toronja's binaries. GPL-3.0-or-later.
 - **Olmectron**: Toronja - the Switch 2 port, GameShare and Toronja Link, the library, the
   menus and the performance work listed above.
 - Cover art comes from [GameTDB](https://www.gametdb.com/) at the user's request; none is
@@ -253,8 +279,9 @@ port: what was tried, what the loader does and does not grant, and how each fix 
 
 ## License
 
-GPL-2.0-or-later, as Azahar and Dekopon (`license.txt`). Bundled dependencies keep their own
-licences; see `THIRD_PARTY_NOTICES.md`.
+GPL-3.0-or-later (`LICENSE.txt`), as Azahar and Dekopon since December 2026; files that are
+still GPL-2.0-or-later say so and refer to `misc/licenses/gplv2.txt`. Bundled dependencies keep
+their own licences (above, and in `THIRD_PARTY_NOTICES.md`).
 
 Nintendo 3DS, Nintendo Switch and Nintendo Switch 2 are trademarks of Nintendo. Toronja is not
 affiliated with, authorised or endorsed by Nintendo.
