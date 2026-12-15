@@ -115,4 +115,8 @@ bool ConsumeUsbStorageChange() {
     return g_changed.exchange(false, std::memory_order_acq_rel);
 }
 
+bool ConsumeUsbStorageFailure(std::string&) {
+    return false;
+}
+
 } // namespace SwitchFrontend

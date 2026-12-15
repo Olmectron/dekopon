@@ -53,7 +53,11 @@ add_executable(citra_switch
     menu_data.h
     overlay_menu.cpp
     overlay_menu.h
+    pc_storage.cpp
+    pc_storage.h
     rail_icons.h
+    readonly_devoptab.cpp
+    readonly_devoptab.h
     save_manager.cpp
     save_manager.h
     settings_menu.cpp
@@ -72,9 +76,27 @@ add_executable(citra_switch
 # The frontend does not link input_common, whose battery hook the 3DS's PTM and MCU ask.
 target_sources(citra_switch PRIVATE battery_state.cpp)
 
-# libusbhsfs needs usb:hs, which Switch 2's loader does not grant (dekopon does the same).
+# USB drives: libusbhsfs on Switch 1. It does not know Switch 2's usb:hs, so there the drive is
+# read with usb/ (usbms from nx2-flow: usb:hs in its Switch 2 form, SCSI Bulk-Only, FatFs
+# read-only). usb_storage_stub.cpp is kept for a build without either.
 if (OUNCE)
-    target_sources(citra_switch PRIVATE usb_storage_stub.cpp)
+    add_library(toronja_usbms STATIC
+        usb/usbms.c
+        usb/usbms.h
+        usb/usbms_hs.c
+        usb/usbms_hs.h
+        usb/ffconf.h
+        usb/fatfs/ff.c
+        usb/fatfs/ff.h
+        usb/fatfs/ffunicode.c
+        usb/fatfs/diskio.h
+    )
+    # ff.h finds ffconf.h one folder up.
+    target_include_directories(toronja_usbms PUBLIC usb)
+    # FatFs is ChaN's, unchanged: its warnings are not ours to fix.
+    set_source_files_properties(usb/fatfs/ff.c usb/fatfs/ffunicode.c PROPERTIES COMPILE_OPTIONS -w)
+    target_sources(citra_switch PRIVATE usb_storage_switch2.cpp)
+    target_link_libraries(citra_switch PRIVATE toronja_usbms)
 else()
     target_sources(citra_switch PRIVATE usb_storage.cpp)
     target_link_libraries(citra_switch PRIVATE usbhsfs)

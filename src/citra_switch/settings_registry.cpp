@@ -17,6 +17,7 @@
 #include "citra_switch/input.h"
 #include "citra_switch/menu_data.h"
 #include "citra_switch/overlay_menu.h"
+#include "citra_switch/pc_storage.h"
 #include "citra_switch/settings_menu.h"
 #include "citra_switch/game_share.h"
 #include "citra_switch/amiibo_session.h"
@@ -969,6 +970,27 @@ void BuildGeneral(std::vector<SettingEntry>& out) {
                    const std::string status = CoverShare::Brief();
                    return !mine || status.empty() ? std::string{"Start"} : status;
                });
+
+    t.Group("Games From A PC");
+    t.Ini("Switch");
+    t << LocalBool("pc_games",
+                   {"PC On The Network",
+                    "Reads games from a PC on the local network, which serves a folder with "
+                    "nx2-flow companion (Serve games) or net_image_server.py, port 28380. The PC "
+                    "is the device pc: in Folders: choose a folder of it as the Second ROM "
+                    "Folder. A cable is steadier than Wi-Fi."},
+                   IsPcSourceOn, SetPcSourceOn, false);
+    {
+        SettingEntry address = Modal(
+            {"PC Address", "The PC's address on the local network, such as 192.168.1.20, or "
+                           "192.168.1.20:28380 for another port. Local network addresses only."},
+            SettingsModal::PcAddress, [] {
+                const std::string address = GetPcAddress();
+                return address.empty() ? std::string{"Not set"} : address;
+            });
+        PersistLocal<std::string>(address, "pc_address", GetPcAddress, SetPcAddress, std::string{});
+        t << std::move(address);
+    }
 
     t.Page(Category::General);
     t.Group("Quick Menu");

@@ -23,6 +23,7 @@
 #include "citra_switch/launch_screen.h"
 #include "citra_switch/menu.h"
 #include "citra_switch/overlay_menu.h"
+#include "citra_switch/pc_storage.h"
 #include "citra_switch/usb_storage.h"
 #include "common/horizon_thread.h"
 #include "common/stall_watch.h"
@@ -683,6 +684,8 @@ int main(int argc, char* argv[]) {
 
     // Resolve SD-card dirs and create folders/files if not present
     const int launch_count = SwitchFrontend::Bootstrap();
+    // After the settings: the PC's address and switch are in them. It connects when first read.
+    SwitchFrontend::InitPcStorage();
     SwitchFrontend::LogInstantlyUntilGameRuns();
     SWITCH2_BOOT_MARK("03 bootstrap done");
     std::printf("FS & logging up (launch #%d). Logs are located at sdmc:/switch/toronja/log/\n",
@@ -749,6 +752,7 @@ int main(int argc, char* argv[]) {
     Common::StopAllThreadWorkers();
     SWITCH2_BOOT_MARK("Z4 config, log and workers stopped");
     SwitchFrontend::ShutdownUsbStorage();
+    SwitchFrontend::ShutdownPcStorage(); // Before the sockets go.
     if (have_romfs) {
         romfsExit();
     }

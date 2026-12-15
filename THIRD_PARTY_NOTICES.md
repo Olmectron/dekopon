@@ -15,6 +15,19 @@ and linked into the NRO; its own code is zlib, its Mesa parts MIT.
 `src/video_core/renderer_opengl/dkgl/` comes from 3ds-nx (EUPL-1.2, same author as Toronja) and is not
 built yet.
 
+## usbms (nx2-flow): GPL-2.0-or-later
+
+`src/citra_switch/usb/usbms*.{c,h}` and `ffconf.h` come from nx2-flow's `menu/source/usb/` (GPL-2.0-or-later, same
+author as Toronja), with the changes listed in `src/citra_switch/usb/README.md`. They read a USB drive on Switch 2 and
+are built for Switch 2 only. `src/citra_switch/pc_storage.cpp` follows nx2-flow's `menu/source/pc_switch.cpp` (the
+NXN1 client) under the same licence.
+
+## FatFs: FatFs licence (BSD-style)
+
+`src/citra_switch/usb/fatfs/` is FatFs R0.16 by ChaN, unchanged, set read-only by `../ffconf.h`. Its licence
+(`src/citra_switch/usb/fatfs/LICENSE.txt`) asks that the copyright notice and the conditions be kept with the source;
+a binary needs no notice. Built for Switch 2 only.
+
 ## lsfg-vk: GPL-3.0-or-later
 
 `externals/lsfg-vk/` is a vendored subset of [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk).
