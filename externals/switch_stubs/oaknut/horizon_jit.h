@@ -29,4 +29,8 @@ void JitFree(void* handle);
 bool PublishStaged(void* begin, void* end);
 #endif
 
+// Called by oaknut::CodeBlock::invalidate on Switch 2 for the range just written. Nothing to do here:
+// the __clear_cache that follows it publishes the staged range (see horizon_jit.cpp).
+inline void JitPublish(void*, std::size_t, std::size_t) {}
+
 } // namespace oaknut::horizon

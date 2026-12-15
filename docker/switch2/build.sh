@@ -24,6 +24,7 @@ git submodule update --init --recursive
 
 # Local changes to submodules we do not own, applied once (skipped when already applied).
 for patch in docker/switch2/patches/dynarmic-*.patch; do
+  [ -e "$patch" ] || continue
   if git -C externals/dynarmic apply --reverse --check "/src/$patch" 2>/dev/null; then
     echo ">>> $patch already applied"
   else
